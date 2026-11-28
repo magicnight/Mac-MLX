@@ -20,16 +20,24 @@ import Foundation
 /// config says nothing recognisable acquire a badge on the strength of its
 /// name alone. Config-driven only.
 ///
-/// - Note: The two key sets are verified DISJOINT (24 STT keys, 38 TTS keys,
-///   empty intersection) against the pinned revision (e9ecc7b: upstream
-///   v0.1.5 plus the fork's cache and listing commits and its mlx-swift 0.33
-///   build fix, which touches no key), which is what makes
-///   ``format(forModelType:)`` a total function rather than a priority order.
-///   ``sttAndTTSTypesAreDisjoint`` re-checks it so a dependency bump that
-///   introduced an overlap fails a test instead of silently mis-routing.
-///   One upstream rule is not mirrored, by the discipline above: a `qwen2`
-///   config whose repo name contains "spark" dispatches to Spark-TTS, so a
-///   Spark checkpoint loads by repo id but is not listed here.
+/// - Note: The key sets are the two dispatch tables of upstream v0.2.1, which
+///   the pinned fork revision carries unchanged: the STT table's 49 keys
+///   less `qwen2` (48) and the TTS table's 81. They share one key,
+///   `vibevoice`: `STT.loadModel` hands it to VibeVoice ASR and
+///   `TTS.loadModel` to VibeVoice TTS, so the type alone cannot say which a
+///   checkpoint is, and ``format(forModelType:)`` classifies it `nil`
+///   rather than guess. ``typesBothLoadersTake`` is what a test pins, so a
+///   refresh of the sets that adds another shared key fails a test instead
+///   of silently mis-routing. Two upstream rules read more of `config.json`
+///   than its type, and ``format(forConfig:)`` mirrors both: a `qwen2`
+///   config with `audio_channels` and `speech_vocab_size` is MiMo ASR, and a
+///   config with `flow_lm` and `mimi` and no type key is Pocket TTS. Not
+///   mirrored: the rules that read the repo name, by the discipline above,
+///   and the TTS loader's second look at a Qwen or Llama checkpoint, which
+///   can make it TADA or OuteTTS from its architectures, tokenizer names or
+///   tokenizer files. A `qwen3`, `qwen` or `llama` checkpoint is listed as
+///   speech either way; a `qwen2` one that loads as Spark-TTS, TADA or
+///   OuteTTS loads by repo id and is not listed.
 public enum AudioModelRegistry {
 
     /// Directory `mlx-audio-swift` nests its downloads under, inside whatever
@@ -48,7 +56,9 @@ public enum AudioModelRegistry {
     /// Source of truth: the `switch resolved` in
     /// `Sources/MLXAudioSTT/MLXAudioSTT.swift`. Refresh when bumping the
     /// mlx-audio-swift dependency. Stored lowercased — compared
-    /// case-insensitively against `config.json`.
+    /// case-insensitively against `config.json`. Every key of the switch is
+    /// here except `qwen2`, which the loader takes only with MiMo's audio
+    /// fields in the config (see ``format(forConfig:)``).
     static let sttModelTypes: Set<String> = [
         "canary",
         "cohere",
@@ -56,19 +66,43 @@ public enum AudioModelRegistry {
         "fire_red",
         "firered",
         "fireredasr2",
+        "fun_asr_nano",
         "glm",
         "glmasr",
         "granite_speech",
+        "granite_speech5_ctc",
+        "granite_speech_nar",
+        "granite_speech_plus",
+        "higgs_audio_3",
         "lasr",
         "lasr_ctc",
+        "mega_asr",
+        "mimo",
+        "mimo_audio",
+        "mimo_v2.5_asr",
+        "mimo_v2_asr",
+        "ming_v3_asr",
         "mms",
         "moonshine",
+        "moss_music",
         "moss_transcribe_diarize",
+        "nemo_speechlm",
         "nemotron",
+        "nemotron3_5_transcribe",
         "nemotron_asr",
+        "nemotron_transcribe",
         "parakeet",
+        "parakeet_tdt",
+        "parakeet_tdt_five_value",
+        "phonon2",
+        "phonon_2",
+        "qwen2_audio",
         "qwen3_asr",
         "sensevoice",
+        "sov_transcribe",
+        "sovereignai_transcribe",
+        "vibevoice",
+        "vibevoice_asr",
         "voxtral",
         "voxtral_realtime",
         "wav2vec",
@@ -91,16 +125,29 @@ public enum AudioModelRegistry {
     /// managed model directory never reaches this code. Do not reuse this set
     /// to classify arbitrary directories.
     static let ttsModelTypes: Set<String> = [
+        "arktts",
+        "audio8",
+        "audiodit",
+        "bailingmm",
+        "bark",
         "breeze",
         "breeze_tts",
         "chatterbox",
         "chatterbox_tts",
         "chatterbox_turbo",
+        "confucius4",
+        "confucius4_tts",
         "csm",
+        "dense",
+        "dia",
         "echo",
         "echo_tts",
         "fish_qwen3_omni",
         "fish_speech",
+        "higgs_audio",
+        "higgs_audio_v2",
+        "higgs_audio_v3",
+        "higgs_multimodal_qwen3",
         "index_tts",
         "indextts",
         "irodori",
@@ -109,10 +156,20 @@ public enum AudioModelRegistry {
         "kitten_tts",
         "kokoro",
         "kokoro_tts",
+        "kugelaudio",
+        "lingv3_tts",
         "llama",
         "llama3",
         "llama3_tts",
         "llama_tts",
+        "longcat_audiodit",
+        "maya2",
+        "maya3",
+        "melo_tts",
+        "melotts",
+        "ming_dense",
+        "ming_omni_tts",
+        "ming_tiny",
         "moss_tts",
         "moss_tts_delay",
         "moss_tts_local",
@@ -120,47 +177,86 @@ public enum AudioModelRegistry {
         "omnivoice",
         "orpheus",
         "orpheus_tts",
+        "oute_tts",
+        "outetts",
+        "phonon",
         "pocket_tts",
         "qwen",
         "qwen3",
         "qwen3_tts",
+        "rumik",
+        "rumik_oss",
         "sesame",
         "soprano",
         "soprano_tts",
         "spark",
         "spark_tts",
+        "stable_audio_3",
+        "tada",
+        "tada_tts",
+        "vibevoice",
+        "vibevoice_streaming",
+        "vox_cpm",
+        "vox_cpm2",
+        "voxcpm",
+        "voxcpm1",
+        "voxcpm1.5",
+        "voxcpm2",
+        "voxtral_tts",
+        "zonos2",
+        "zonos3",
+        "zonos3_mini",
     ]
 
-    /// Whether the two registries share no key, so a resolved `model_type`
-    /// can never be both. Exposed for the test that guards this property
-    /// across dependency bumps.
-    static var sttAndTTSTypesAreDisjoint: Bool {
-        sttModelTypes.isDisjoint(with: ttsModelTypes)
+    /// The keys both loaders dispatch on. A checkpoint of such a type loads
+    /// through either endpoint as a different architecture, so classifying it
+    /// would be a guess. Exposed for the test that pins the set across
+    /// dependency bumps.
+    static var typesBothLoadersTake: Set<String> {
+        sttModelTypes.intersection(ttsModelTypes)
     }
 
     /// The ``ModelFormat`` a resolved `model_type` maps to, or `nil` when
-    /// neither loader would accept it.
+    /// neither loader would accept it, or both would.
     public static func format(forModelType modelType: String?) -> ModelFormat? {
         guard let modelType else { return nil }
         let normalized = modelType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !normalized.isEmpty else { return nil }
+        guard !normalized.isEmpty, !typesBothLoadersTake.contains(normalized) else { return nil }
         if sttModelTypes.contains(normalized) { return .audioSTT }
         if ttsModelTypes.contains(normalized) { return .audioTTS }
         return nil
     }
 
+    /// The ``ModelFormat`` of a decoded `config.json`: its type by
+    /// ``modelType(fromConfig:)``, through ``format(forModelType:)``, except
+    /// for the one type `STT.loadModel` takes only on a further look at the
+    /// config. A `qwen2` config with both `audio_channels` and
+    /// `speech_vocab_size` is a MiMo ASR checkpoint that kept its backbone's
+    /// type; without them the loader refuses it, and so does this.
+    public static func format(forConfig config: [String: Any]) -> ModelFormat? {
+        let modelType = modelType(fromConfig: config)
+        let normalized = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == "qwen2" {
+            let isMiMoASR = config["audio_channels"] != nil && config["speech_vocab_size"] != nil
+            return isMiMoASR ? .audioSTT : nil
+        }
+        return format(forModelType: modelType)
+    }
+
     /// Pull the effective `model_type` out of a decoded `config.json`.
     ///
-    /// Mirrors `ModelUtils.resolveModelType`'s key order exactly —
-    /// `model_type`, then `architecture`, then `model_version` — because a
+    /// Mirrors `ModelUtils.resolveModelType`'s order exactly — `model_type`,
+    /// then `architecture`, then `model_version`, then `pocket_tts` for a
+    /// config with both `flow_lm` and `mimi` sections — because a
     /// disagreement between what we classify and what the loader dispatches
     /// on is precisely the bug this whole path exists to avoid. Upstream's
-    /// fourth fallback (guess from the repo name) is intentionally omitted;
+    /// last fallback (guess from the repo name) is intentionally omitted;
     /// see the type-level note.
     public static func modelType(fromConfig config: [String: Any]) -> String? {
         (config["model_type"] as? String)
             ?? (config["architecture"] as? String)
             ?? (config["model_version"] as? String)
+            ?? (config["flow_lm"] != nil && config["mimi"] != nil ? "pocket_tts" : nil)
     }
 
     /// Reverse the cache folder naming (`<owner>_<repo>` for repo id

@@ -447,4 +447,55 @@ struct AudioEngineHelpersTests {
         #expect(await engine.loadedSTTModelID == nil)
         #expect(await engine.loadedTTSModelID == nil)
     }
+
+    // MARK: Prefetch
+
+    /// The prefetch resolves with what the loader will ask for, so a Phonon2
+    /// checkpoint kept in an archive or a container is fetched outside the
+    /// lock and found complete by its loader, by the rule the loader picks
+    /// its extension with.
+    @Test
+    func phonon2ArchivesAndContainersArePrefetchedWithTheLoadersFiles() {
+        let artifact: [String: Any] = [
+            "model_type": "phonon2",
+            "artifact": ["filename": "phonon-2.5.bps.tar.zst", "sha256": "0", "unpacked_bytes": 1],
+        ]
+        let fermion: [String: Any] = [
+            "model_type": "phonon2",
+            "fermion": ["container_format": "fermion-five-value-parakeet-v1"],
+        ]
+        let archive = AudioEngine.prefetchFiles(config: artifact)
+        #expect(archive.requiredExtension == "zst")
+        #expect(archive.patterns == ["phonon-2.5.bps.tar.zst"])
+        #expect(AudioEngine.prefetchFiles(config: fermion).requiredExtension == "fermion")
+        #expect(AudioEngine.prefetchFiles(
+            config: ["model_type": "parakeet_tdt_five_value"]).requiredExtension == "fermion")
+    }
+
+    /// A Phonon2 checkpoint that ships `model.safetensors`, and every other
+    /// family, resolves with `safetensors` and nothing extra; so does a config
+    /// that says nothing.
+    @Test
+    func everythingElseIsPrefetchedAsSafetensors() {
+        let configs: [[String: Any]] = [
+            ["model_type": "phonon2"],
+            ["model_type": "phonon2", "fermion": ["container_format": "something-else"]],
+            // An artifact on a family that is not Phonon2's means nothing here.
+            ["model_type": "parakeet", "artifact": ["filename": "x.bps.tar.zst"]],
+            ["model_type": "whisper"],
+            [:],
+        ]
+        for config in configs {
+            let files = AudioEngine.prefetchFiles(config: config)
+            #expect(files.requiredExtension == "safetensors")
+            #expect(files.patterns.isEmpty)
+        }
+    }
+
+    /// The Phonon2 types are speech-to-text types the registry knows, so a
+    /// registry refresh that renames them shows up here.
+    @Test
+    func thePhonon2TypesAreSTTTypes() {
+        #expect(AudioEngine.phonon2Types.isSubset(of: AudioModelRegistry.sttModelTypes))
+    }
 }

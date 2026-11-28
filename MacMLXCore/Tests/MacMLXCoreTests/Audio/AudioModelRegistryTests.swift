@@ -8,27 +8,42 @@ import Foundation
 @Suite("AudioModelRegistry")
 struct AudioModelRegistryTests {
 
-    // MARK: - The invariant that makes classification exact
+    // MARK: - The one type both loaders take
 
-    /// The whole design rests on this: because no `model_type` appears in both
-    /// upstream dispatch tables, ``AudioModelRegistry/format(forModelType:)``
-    /// is a lookup rather than a priority order, and no model can be both an
-    /// STT and a TTS candidate. A dependency bump that introduced an overlap
-    /// would silently make the STT-first check a coin toss for the overlapping
-    /// family; this fails instead.
+    /// ``AudioModelRegistry/format(forModelType:)`` is a lookup, not a
+    /// priority order, so a type in both upstream dispatch tables has to be
+    /// left unclassified: either endpoint would load it, each as a different
+    /// architecture. Upstream v0.2.1 has one such type. A dependency bump
+    /// that adds another fails here instead of making the STT-first check a
+    /// coin toss for that family.
     @Test
-    func sttAndTTSRegistriesAreDisjoint() {
-        #expect(AudioModelRegistry.sttAndTTSTypesAreDisjoint)
+    func vibeVoiceIsTheOnlyTypeBothLoadersTake() {
+        #expect(AudioModelRegistry.typesBothLoadersTake == ["vibevoice"])
+    }
+
+    @Test
+    func aTypeBothLoadersTakeIsNotClassified() {
+        #expect(AudioModelRegistry.format(forModelType: "vibevoice") == nil)
+        #expect(AudioModelRegistry.format(forModelType: " VibeVoice ") == nil)
+        // The suffixed types each belong to one loader.
+        #expect(AudioModelRegistry.format(forModelType: "vibevoice_asr") == .audioSTT)
+        #expect(AudioModelRegistry.format(forModelType: "vibevoice_streaming") == .audioTTS)
     }
 
     // MARK: - format(forModelType:)
 
-    @Test(arguments: ["whisper", "parakeet", "qwen3_asr", "moonshine", "granite_speech"])
+    @Test(arguments: [
+        "whisper", "parakeet", "qwen3_asr", "moonshine", "granite_speech", "mimo_v2_asr",
+        "fun_asr_nano", "qwen2_audio",
+    ])
     func knownSTTTypesClassifyAsSTT(_ modelType: String) {
         #expect(AudioModelRegistry.format(forModelType: modelType) == .audioSTT)
     }
 
-    @Test(arguments: ["kokoro", "csm", "chatterbox", "kitten_tts", "orpheus", "breeze", "spark_tts"])
+    @Test(arguments: [
+        "kokoro", "csm", "chatterbox", "kitten_tts", "orpheus", "breeze", "spark_tts", "bark",
+        "dia", "outetts", "pocket_tts", "voxtral_tts",
+    ])
     func knownTTSTypesClassifyAsTTS(_ modelType: String) {
         #expect(AudioModelRegistry.format(forModelType: modelType) == .audioTTS)
     }
@@ -40,6 +55,34 @@ struct AudioModelRegistryTests {
     @Test
     func qwen2StaysUnclassified() {
         #expect(AudioModelRegistry.format(forModelType: "qwen2") == nil)
+        #expect(AudioModelRegistry.format(forConfig: ["model_type": "qwen2"]) == nil)
+    }
+
+    /// The one `qwen2` the STT loader takes: a MiMo ASR checkpoint, which
+    /// kept its backbone's type and carries both audio fields. It needs both,
+    /// as the loader does.
+    @Test
+    func aQwen2ConfigWithMiMoAudioFieldsIsSTT() {
+        let mimo: [String: Any] = [
+            "model_type": "qwen2", "audio_channels": 8, "speech_vocab_size": 1025,
+        ]
+        #expect(AudioModelRegistry.format(forConfig: mimo) == .audioSTT)
+        #expect(AudioModelRegistry.format(forConfig: [
+            "model_type": "qwen2", "audio_channels": 8,
+        ]) == nil)
+        #expect(AudioModelRegistry.format(forConfig: [
+            "model_type": "qwen2", "speech_vocab_size": 1025,
+        ]) == nil)
+    }
+
+    /// Outside `qwen2`, the config's type decides, as through
+    /// ``AudioModelRegistry/format(forModelType:)``.
+    @Test
+    func formatForConfigFollowsTheTypeOtherwise() {
+        #expect(AudioModelRegistry.format(forConfig: ["model_type": "whisper"]) == .audioSTT)
+        #expect(AudioModelRegistry.format(forConfig: ["architecture": "kokoro"]) == .audioTTS)
+        #expect(AudioModelRegistry.format(forConfig: ["model_type": "vibevoice"]) == nil)
+        #expect(AudioModelRegistry.format(forConfig: ["hidden_size": 384]) == nil)
     }
 
     /// The honest gate. An audio checkpoint whose family neither loader
@@ -101,10 +144,22 @@ struct AudioModelRegistryTests {
         #expect(AudioModelRegistry.modelType(fromConfig: config) == "csm")
     }
 
-    /// Upstream has a FOURTH fallback — guess the type from the repo name —
-    /// that is deliberately not reproduced. A config carrying none of the
-    /// three keys yields nothing, so the directory goes unbadged rather than
-    /// being classified on the strength of its folder name.
+    /// Pocket TTS configs carry no type key; upstream recognises them by
+    /// their two sections, after the three keys.
+    @Test
+    func flowLMAndMimiSectionsMeanPocketTTS() {
+        let pocket: [String: Any] = ["flow_lm": ["dim": 1024], "mimi": ["sample_rate": 24000]]
+        #expect(AudioModelRegistry.modelType(fromConfig: pocket) == "pocket_tts")
+        #expect(AudioModelRegistry.modelType(fromConfig: ["flow_lm": ["dim": 1024]]) == nil)
+        var typed = pocket
+        typed["model_type"] = "kokoro"
+        #expect(AudioModelRegistry.modelType(fromConfig: typed) == "kokoro")
+    }
+
+    /// Upstream's last fallback — guess the type from the repo name — is
+    /// deliberately not reproduced. A config carrying none of the keys
+    /// yields nothing, so the directory goes unbadged rather than being
+    /// classified on the strength of its folder name.
     @Test
     func configWithNoRecognisedKeyYieldsNil() {
         #expect(AudioModelRegistry.modelType(fromConfig: ["hidden_size": 384]) == nil)
