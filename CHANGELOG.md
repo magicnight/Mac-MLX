@@ -41,8 +41,46 @@ Versioning follows [Semantic Versioning](https://semver.org/).
     longer goes through a wrapper.** 3.32.3 dropped the first token of a
     speculative answer when the target prefilled its own prompt, and macMLX
     wrapped the target to avoid it. 3.33.0 emits the token.
-  - The mlx-audio-swift fork gains a three-line change so Parakeet builds
-    against mlx-swift 0.33; nothing else in it moves.
+- **mlx-audio-swift v0.2.1 and swift-huggingface 1.0.1.** The audio fork is
+  rebuilt on upstream v0.2.1 (now at Neywa-Labs/mlx-audio-swift), which
+  needs swift-huggingface 1.x and adds facebook/zstd to the build. What
+  changes for a user:
+  - **Many more audio model families load.** The speech-to-text loader
+    dispatches on 49 `model_type` values (24 before) and the text-to-speech
+    one on 81 (38 before): MiMo, Fun-ASR-Nano, Qwen2-Audio, Higgs Audio 3,
+    Granite Speech 5 and NAR and Nemotron Transcribe among the new
+    speech-to-text families, Bark, Dia, OuteTTS, MeloTTS, Voxtral TTS,
+    VoxCPM and Zonos among the new text-to-speech ones. The library lists
+    a downloaded checkpoint by its `config.json`, as before. Both loaders
+    take the `vibevoice` type, VibeVoice ASR in one and VibeVoice TTS in the
+    other, and the config does not say which a checkpoint is, so the
+    library does not list it; a `qwen2` one is listed as speech-to-text
+    only when its config carries MiMo's audio fields; Pocket TTS configs,
+    which carry no type key, are recognised by their `flow_lm` and `mimi`
+    sections, as upstream does. A Phonon2 checkpoint kept in a `.zst`
+    archive or a container rather than `safetensors` (Phonon-2.5) loads by
+    repo id and is not listed; its download is fetched with the files its
+    loader asks for, ahead of the load as for every other model. A
+    repository with no top-level `config.json` is refused before anything
+    is downloaded, which leaves out TADA packages (they keep it under
+    `model/`). None of the new families was run here.
+  - **A cached snapshot is completed the way upstream does it now.** The
+    fork's own completeness rules (#135) give way to v0.2.1's: the Hub's
+    file list for the snapshot's commit is stored beside it, and a load
+    fetches the files its patterns match that are missing, at that commit.
+    A model downloaded by an earlier build has no such list. Its first load
+    whose loader asks for more than the default files (Whisper, Moonshine
+    and SenseVoice among them) reads the list of the commit it was fetched
+    from, so it needs the network once, and fails if the Hub no longer has
+    that commit (delete the model and download it again). The 10-minute
+    pause after a slow listing failure is gone.
+  - **Audio downloads stay in `~/.mac-mlx/audio-models/`** for the families
+    v0.2.1 still sent elsewhere: Chatterbox and OmniVoice, the codecs of the
+    Qwen3 and Llama voices (VyvoTTS and Orpheus among them) and Echo, the
+    local-directory loads of twelve text-to-speech families, Pocket TTS
+    voices given as `hf://` URLs, and VibeVoice ASR's fallback tokenizer,
+    which went to `~/Documents/huggingface` and the shared Hugging Face
+    cache. The clients that carry a token use `HF_ENDPOINT` like the rest.
 - **Hummingbird 2.29.0.** 2.28.1 stops a request-body handler spinning when
   the inbound stream is already closed. 2.29.0 changes one default:
   `LocalFileSystem` no longer follows symbolic links. macMLX serves no files

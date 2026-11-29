@@ -141,63 +141,63 @@ let package = Package(
         // OrderedCollections. swift-jinja already brings the package in (from
         // 1.0.0); 1.1.0 is where its `OrderedDictionary` settled.
         .package(url: "https://github.com/apple/swift-collections.git", from: "1.1.0"),
-        // Audio (v0.9 W1a): MIT, Swift-native STT (Whisper/Parakeet family) and
-        // TTS (Kokoro family) on top of MLX. Adds NO new transitive package —
-        // it only depends on mlx-swift / mlx-swift-lm / swift-transformers /
-        // swift-huggingface, all already in this graph. Its own mlx-swift
-        // requirement (`.upToNextMajor(from: "0.30.6")`) is LOOSER than ours, so
-        // the controlled fork revision pin above still wins.
+        // Audio (v0.9 W1a): MIT, Swift-native STT and TTS on top of MLX.
+        // Upstream moved from Blaizzy/mlx-audio-swift to
+        // Neywa-Labs/mlx-audio-swift. v0.2.1 depends on mlx-swift
+        // (`.upToNextMajor(from: "0.33.0")`; the root's revision pin of the
+        // fork above takes its place), swift-transformers, swift-huggingface
+        // 1.x and facebook/zstd, the one package it adds to this graph, and
+        // no longer on mlx-swift-lm. It declares
+        // swift-tools-version 6.3 while this manifest is 6.0; that is legal,
+        // since only the toolchain in use has to parse it, and its debug-only
+        // `-warn-concurrency` flag is allowed because it is pinned by revision.
         //
-        // NOTE: the package declares swift-tools-version 6.2 while this manifest
-        // is 6.0. That is legal — a dependency may use a newer tools version than
-        // its consumer; only the toolchain in use has to be new enough to parse it.
-        // mlx-audio-swift v0.1.5 plus the commits on the fork's branch
-        // `v0.1.5-macmlx`, all of them about where audio models land, where
-        // their requests go and what the Hub's listing certifies (#135, #149):
-        // upstream's pending PR Blaizzy/mlx-audio-swift#257, so a cached
-        // snapshot counts as complete only when it holds the files a loader's
-        // patterns name, reworked so the Hub's listing is what certifies a
-        // pattern and a load fetches, one by one, only the listed files not
-        // yet on disk, refusing a listed path it cannot write under the model
-        // directory; and the caller's `HubCache` passed through the six STT
-        // loaders and the TTS loaders that fetched without it: Chatterbox and
-        // OmniVoice (their whole model, Chatterbox's S3 tokenizer with it),
-        // the Llama and Qwen3 voices and Echo (their codecs); the token
-        // clients follow `HF_ENDPOINT` like the plain one (the cache fixes are
-        // reported upstream in Blaizzy/mlx-audio-swift#279 and on #257); and
-        // the listing is read to its last page through `listAllTree`
-        // (swift-huggingface 0.11.0 and later), where `listFiles` returned the
-        // first; the snapshot download's own listing is still the library's
-        // single request, so a fresh fetch of a repository past one page
-        // brings the first page's files, the next resolve completes what a
-        // loader's own patterns name, and files only the default patterns
-        // name, weights included, do not come from a later page. Nothing
-        // else differs from the upstream tag but one three-line commit that
-        // lets Parakeet build against mlx-swift 0.33, whose compile() returns
-        // plain closures (upstream made the same change in v0.2.0). Upstream
-        // v0.2.1 is the next base; it needs swift-huggingface 1.x, so that
-        // move is its own change. Earlier heads are tagged `v0.1.3-macmlx-1`
-        // and `v0.1.5-macmlx-1` on the fork.
-        // Drop the fork once a release passes the cache through, completes a
-        // cached snapshot by the Hub's listing rather than by what a load
-        // asked for, reads that listing past its first page, and sends its
-        // token clients to `HF_ENDPOINT` too. Pinned by revision so it can
-        // never drift.
+        // The fork is upstream v0.2.1 plus seven commits on its branch
+        // `v0.2.1-macmlx`, all of them about where audio models land and
+        // where their requests go. v0.2.1 has its own answer to what the
+        // fork's earlier cache commits did (#135, #149): a cached snapshot is
+        // complete when it holds the files the Hub listed for its commit
+        // (`.mlx-audio-snapshot.json`) that a loader's patterns match, and the
+        // listing is the model's full sibling list. Of those commits the fork
+        // keeps the two for Chatterbox and OmniVoice and redoes the codec one,
+        // whose Whisper half is in the `HF_ENDPOINT` commit. What it carries,
+        // because v0.2.1 does not have it:
+        //
+        //   - the caller's `HubCache` passed through Chatterbox (its model and
+        //     its S3 tokenizer) and OmniVoice, which fetched into
+        //     `HubCache.default`; through the repo-id loads of the Qwen3 and
+        //     Llama voices and Echo, which fetched their codec (SNAC, Fish's
+        //     DAC) there; and to twelve local-directory TTS loads, which passed
+        //     their loader no cache;
+        //   - Pocket TTS's `hf://` voices, named per request and downloaded at
+        //     generate time, fetched through the cache the model was loaded
+        //     with rather than `HubCache.default`;
+        //   - VibeVoice ASR's fallback tokenizer (Qwen2.5-7B's, for a repository
+        //     without one) fetched through the caller's cache, not
+        //     swift-transformers' `HubApi.shared`, which writes to
+        //     ~/Documents/huggingface and `HubCache.default`;
+        //   - the clients built with a token sent to `HF_ENDPOINT`, as the one
+        //     built without a token is, through `ModelUtils.hubHost`.
+        //
+        // Earlier heads are tagged `v0.1.3-macmlx-1`, `v0.1.5-macmlx-1` and
+        // `v0.1.5-macmlx-2` on the fork. Drop the fork once a release passes
+        // the cache through those loaders and sends its token clients to
+        // `HF_ENDPOINT` too. Pinned by revision so it can never drift.
         .package(
             url: "https://github.com/magicnight/mlx-audio-swift.git",
-            revision: "e9ecc7b07257ef2e403fe88965a9c33cbfd25671"),
+            revision: "55763973d7e4492a06d48bc1573228c302f4e1b9"),
         // Already resolved transitively (the mlx-audio-swift fork requires
-        // `.upToNextMajor(from: "0.11.0")`). Declared directly with the SAME
-        // requirement — so no new version is introduced — purely because
-        // `AudioEngine` has to name `HubCache` to redirect audio model
-        // downloads into `~/.mac-mlx/`, and Swift does not re-export it through
-        // MLXAudioSTT/TTS. The floor is the fork's: its completeness listing
-        // reads every page of a repository tree through `listAllTree`, which
-        // 0.11.0 added. Every root's lockfile holds the package at 0.13.0
-        // (#149); 1.0.0 is a breaking release (`HTTPClientError`, `Provider`,
-        // `Capability` and `Bucket.Region` become structs, swift-xet 1.0 is
-        // required) and needs its own pass.
-        .package(url: "https://github.com/huggingface/swift-huggingface.git", from: "0.11.0"),
+        // `.upToNextMajor(from: "1.0.1")`). Declared directly with the same
+        // floor purely because `AudioEngine` has to name `HubCache` to
+        // redirect audio model downloads into `~/.mac-mlx/`, and Swift does
+        // not re-export it through MLXAudioSTT/TTS. swift-transformers 1.4.0
+        // accepts 0.8.1 up to 2.0.0, so the fork's requirement is the one
+        // that moved the package to 1.x; every root's lockfile holds it at
+        // 1.0.1. Of the breaking changes of 1.0 (`HTTPClientError`, `Provider`,
+        // `Capability` and `Bucket.Region` become structs) macMLX meets one:
+        // `AudioEngine` matches a 404 by `HTTPClientError`'s `code` and
+        // `statusCode`, the 1.0 form.
+        .package(url: "https://github.com/huggingface/swift-huggingface.git", from: "1.0.1"),
     ],
     targets: [
         // Runtime bridge to Apple's private IOReport framework (silicon metrics,

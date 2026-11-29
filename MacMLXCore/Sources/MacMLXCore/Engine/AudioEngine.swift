@@ -8,7 +8,8 @@ import MLXAudioTTS
 // MARK: - AudioEngine
 
 /// In-process MLX speech-to-text and text-to-speech, backed by
-/// `Blaizzy/mlx-audio-swift`. Powers `POST /v1/audio/transcriptions` and
+/// `mlx-audio-swift` (Neywa-Labs; Core pins a fork of it, see its
+/// `Package.swift`). Powers `POST /v1/audio/transcriptions` and
 /// `POST /v1/audio/speech`.
 ///
 /// A deliberate sibling to ``RerankEngine`` and ``EmbeddingEngine``: an `actor`
@@ -21,10 +22,11 @@ import MLXAudioTTS
 ///
 /// **Model identity differs from the rest of macMLX.** The upstream loaders
 /// resolve a Hugging Face repo id through a `HubCache`, not a scanned local
-/// directory — `STT.loadModel` in particular accepts only `owner/name` and has
-/// no bare-local-directory path. So these two endpoints take a repo id
-/// (`openai/whisper-tiny`, `mlx-community/Kokoro-82M-4bit`, …) rather than a
-/// `macmlx list` entry. Wiring them into `ModelLibraryManager` is deferred.
+/// directory. `TTS.loadModel` also takes a local directory, and so does
+/// ``loadTTS(_:)``; `STT.loadModel` takes one too as of v0.2, but
+/// ``loadSTT(_:)`` still takes a repo id only. So these two endpoints take a
+/// repo id (`openai/whisper-tiny`, `mlx-community/Kokoro-82M-4bit`, …) rather
+/// than a `macmlx list` entry. Wiring them into `ModelLibraryManager` is deferred.
 ///
 /// - Note: Real checkpoints are exercised only by the gated
 ///   `AudioEngineCacheSmokeTests`, through download and load (moonshine-tiny,
@@ -173,13 +175,72 @@ public actor AudioEngine {
     /// under ``modelCacheDirectory``, downloading it when it is not there.
     /// Files only — no weights are read and no MLX state is touched, which is
     /// what makes it safe to run outside the generation lock.
+    ///
+    /// It reads `config.json` first (from disk when the snapshot is there)
+    /// and resolves with the files the loader will ask for
+    /// (``prefetchFiles(config:)``), so the loader finds the model's snapshot
+    /// complete. What a loader fetches beyond it, from a second repository (a
+    /// codec, a tokenizer) or by patterns of its own, is still fetched during
+    /// the load, as before. A repository with no
+    /// top-level `config.json` is refused here, before anything is
+    /// downloaded: a package that keeps it in a subdirectory (TADA, under
+    /// `model/`) has its own download, which this does not reproduce, and
+    /// resolving it as a flat snapshot would fetch the package and then
+    /// clear it. A `config.json` that does not parse goes to the resolve,
+    /// which clears it and fetches again.
     private static let defaultFetch: SnapshotFetch = { modelID in
         guard let repoID = Repo.ID(rawValue: modelID) else {
             throw EngineError.invalidAudioModelID(
                 reason: AudioEngine.repoIDHint(modelID, kind: "audio"))
         }
+        let configURL: URL
+        do {
+            configURL = try await ModelUtils.resolveModelConfig(
+                repoID: repoID, cache: AudioEngine.hubCache)
+        } catch let error as HTTPClientError
+            where error.code == .responseError && error.statusCode == 404 {
+            throw EngineError.modelLoadFailed(
+                reason: "'\(modelID)' has no config.json at its top level, or no such "
+                    + "repository exists. Audio models that keep it in a subdirectory, such as "
+                    + "TADA packages, are not supported.")
+        }
+        let config = (try? JSONSerialization.jsonObject(with: Data(contentsOf: configURL)))
+            as? [String: Any] ?? [:]
+        let files = AudioEngine.prefetchFiles(config: config)
         _ = try await ModelUtils.resolveOrDownloadModel(
-            repoID: repoID, requiredExtension: "safetensors", cache: AudioEngine.hubCache)
+            repoID: repoID, requiredExtension: files.requiredExtension,
+            additionalMatchingPatterns: files.patterns, cache: AudioEngine.hubCache)
+    }
+
+    /// The `model_type` values `STT.loadModel` hands to Phonon2.
+    nonisolated static let phonon2Types: Set<String> = [
+        "parakeet_tdt_five_value", "phonon2", "phonon_2",
+    ]
+
+    /// The extension and extra patterns the loader of `config`'s model will
+    /// resolve its snapshot with. Every loader asks for `safetensors` except
+    /// Phonon2's for a checkpoint kept in an archive or a container, which
+    /// `Phonon2Model.fromPretrained` resolves with `zst` and the archive's
+    /// name (an `artifact` section), or with `fermion` (`model_type`
+    /// `parakeet_tdt_five_value`, or a `fermion` section whose
+    /// `container_format` is the Phonon2 one). The same rule, so that the
+    /// loader's resolve finds the prefetched snapshot complete.
+    nonisolated static func prefetchFiles(
+        config: [String: Any]
+    ) -> (requiredExtension: String, patterns: [String]) {
+        guard let modelType = AudioModelRegistry.modelType(fromConfig: config),
+              phonon2Types.contains(
+                  modelType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        else { return ("safetensors", []) }
+        if let artifact = config["artifact"] as? [String: Any] {
+            return ("zst", (artifact["filename"] as? String).map { [$0] } ?? [])
+        }
+        let fermion = config["fermion"] as? [String: Any]
+        if config["model_type"] as? String == "parakeet_tdt_five_value"
+            || fermion?["container_format"] as? String == "fermion-five-value-parakeet-v1" {
+            return ("fermion", [])
+        }
+        return ("safetensors", [])
     }
 
     // MARK: Fetching
@@ -500,10 +561,10 @@ public actor AudioEngine {
             atPath: URL(filePath: expanded).appending(path: "config.json").path)
     }
 
-    /// Reject what ``loadSTT(_:)`` would reject, without loading anything: the
-    /// STT loader takes a Hugging Face repo id and nothing else. Shared with
-    /// the server, which answers a malformed id before queuing for the
-    /// generation lock, so the two can never disagree.
+    /// Reject what ``loadSTT(_:)`` would reject, without loading anything:
+    /// speech-to-text here takes a Hugging Face repo id and nothing else.
+    /// Shared with the server, which answers a malformed id before queuing
+    /// for the generation lock, so the two can never disagree.
     nonisolated static func validateSTTModelID(_ id: String) throws {
         guard isHubRepoID(id) else {
             throw EngineError.invalidAudioModelID(reason: repoIDHint(id, kind: "STT"))

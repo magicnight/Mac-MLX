@@ -199,14 +199,21 @@ public actor ModelLibraryManager {
     /// scan over this root would therefore find nothing.
     ///
     /// Usability is judged by the criterion `ModelUtils.resolveOrDownloadModel`
-    /// applies before it consults its pattern manifest: at least one non-empty
-    /// `.safetensors`, plus a `config.json` that parses. Matching it is the
-    /// point — listing a directory upstream would consider incomplete would
-    /// offer the user a model that re-downloads the moment they touch it. A
-    /// snapshot whose manifest does not yet cover a loader's patterns is
-    /// still listed: the load completes it with a listing (two when the Hub no
-    /// longer has the cached commit) and the files the
-    /// Hub names that are not on disk (#135).
+    /// applies with the `safetensors` extension, which every loader asks for
+    /// but Phonon2's for an archive or a container, before it consults its
+    /// snapshot manifest: at least one
+    /// non-empty `.safetensors`, plus a `config.json` that parses. Matching it
+    /// is the point — listing a directory upstream would consider incomplete
+    /// would offer the user a model that re-downloads the moment they touch
+    /// it. A snapshot whose manifest (`.mlx-audio-snapshot.json`, the Hub's
+    /// file list at the commit it was fetched from) lacks files a loader's
+    /// patterns match is still listed: the load fetches those files at that
+    /// commit. One with no manifest, from before the pinned revision, needs
+    /// the network once, for a listing of the commit it was fetched from,
+    /// when the loader asks for more than the default patterns. Not listed:
+    /// a repository that ships no `config.json`, which upstream accepts on its
+    /// manifest alone, since classification reads the config, and a Phonon2
+    /// checkpoint kept in a `.zst` archive or a container.
     ///
     /// Discovered ids are REPO IDS (`openai/whisper-tiny`), recovered from the
     /// folder name, not directory paths: ``AudioEngine/loadSTT(_:)`` accepts
@@ -249,8 +256,7 @@ public actor ModelLibraryManager {
 
             guard hasUsableWeights(fileURLs),
                   let config = readConfig(in: entry),
-                  let format = AudioModelRegistry.format(
-                      forModelType: AudioModelRegistry.modelType(fromConfig: config))
+                  let format = AudioModelRegistry.format(forConfig: config)
             else { continue }
 
             results.append(buildLocalModel(
