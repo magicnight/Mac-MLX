@@ -122,11 +122,13 @@ struct KVQuantizedTurnRewindTests {
         return cache
     }
 
-    /// A sliding window of `maxSize` rows that has been fed `positions`.
+    /// A sliding window of `maxSize` rows that has been fed `positions`, one
+    /// at a time as decoding feeds it, so it wraps once `positions` passes
+    /// `maxSize` (a multi-row update keeps every row until the next step).
     private static func window(maxSize: Int, positions: Int) -> RotatingKVCache {
         let cache = RotatingKVCache(maxSize: maxSize)
-        let rows = MLXArray.zeros([1, 2, positions, 8])
-        _ = cache.update(keys: rows, values: rows)
+        let row = MLXArray.zeros([1, 2, 1, 8])
+        for _ in 0..<positions { _ = cache.update(keys: row, values: row) }
         return cache
     }
 
