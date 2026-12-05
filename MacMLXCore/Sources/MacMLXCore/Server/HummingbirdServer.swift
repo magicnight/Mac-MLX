@@ -5676,8 +5676,8 @@ private func anthropicToolUseBlock(_ call: ToolCallRequest) -> [String: Any] {
 /// cached_tokens` is present whenever the engine reported a prompt-cache figure
 /// (`TokenUsage.cachedPromptTokens`): the MLX engine reports its reuse count
 /// whenever generation produced a completion record — 0 on a miss and on the
-/// paths that never consult the cache (VLM, speculative, kv_bits, adapter
-/// bypass, batched rows) — so the key is absent only when no figure exists (the
+/// paths that never consult the cache (VLM, speculative, adapter bypass,
+/// batched rows) — so the key is absent only when no figure exists (the
 /// engine's no-record fallback, a stub, or a caller the figure is withheld
 /// from; see `exposeCacheFigures(_:)`). The count is clamped to the
 /// prompt length; OpenAI's `prompt_tokens` INCLUDES the cached tokens, so no
