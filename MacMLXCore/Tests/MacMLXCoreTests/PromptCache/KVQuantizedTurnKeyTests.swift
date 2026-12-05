@@ -70,13 +70,28 @@ struct KVQuantizedTurnKeyTests {
         let recurrent: [any KVCache] = [MambaCache(), Self.simple(6)]
         #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: recurrent)
             == nil)
+        // A recurrent layer that did grow to the end of the turn cannot
+        // rewind at all.
+        let grownRecurrent = MambaCache()
+        grownRecurrent.offset = 10
+        let grown: [any KVCache] = [grownRecurrent, Self.simple(6)]
+        #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: grown)
+            == nil)
+        #expect(grownRecurrent.offset == 10)
     }
 
+    /// Upstream replaces the leaves of a `CacheList` inside the list, so the
+    /// engine's array sees the quantized leaves and the turn stores nothing.
     @Test("A CacheList is read through its leaves")
     func readsCacheListsThroughTheirLeaves() {
-        let dense: [any KVCache] = [CacheList(Self.simple(6), Self.simple(6))]
-        #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: dense)
-            == Array(0..<6))
+        let converted: [any KVCache] = [
+            CacheList(Self.simple(6), QuantizedKVCache(groupSize: 64, bits: 4)),
+        ]
+        #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: converted)
+            == nil)
+        let untouched: [any KVCache] = [CacheList(Self.simple(10), Self.simple(10))]
+        #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: untouched)
+            == Self.fullKey)
         let hybrid: [any KVCache] = [CacheList(MambaCache(), Self.simple(6))]
         #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: hybrid)
             == nil)

@@ -94,9 +94,11 @@ final class KVBitsPromptCacheSmokeTests: XCTestCase {
         ]
         let followUps = ["Now one about oranges.", "Now one about pears."]
 
+        var lastAnswer = ""
         for turn in 0..<3 {
             let req = request(modelID, messages, kvBits: 4)
             let warmResult = try await collect(warm, req)
+            lastAnswer = warmResult.text
             await oracle.clearPromptCache()
             let oracleResult = try await collect(oracle, req)
 
@@ -117,6 +119,7 @@ final class KVBitsPromptCacheSmokeTests: XCTestCase {
 
         // A plain turn reuses what the kv_bits turns stored, and answers as
         // it does cold.
+        messages.append(ChatMessage(role: .assistant, content: lastAnswer))
         messages.append(ChatMessage(role: .user, content: "Now one about plums."))
         let plain = request(modelID, messages, kvBits: nil)
         let warmPlain = try await collect(warm, plain)

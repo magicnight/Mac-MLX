@@ -63,11 +63,12 @@ struct FullPathVLMEngineTests {
 
     private func engine(
         family: FullPathVLM.Family, recorder: PrepareRecorder = PrepareRecorder(), withDraft: Bool = false,
-        reusesPrefixBeforeMedia: Bool = true, quantizable: Bool = false
+        reusesPrefixBeforeMedia: Bool = true, quantizable: Bool = false,
+        allocatesQuantizedCache: Bool = false
     ) async throws -> MLXSwiftEngine {
         let target = RecordingModel(
             quantizable ? try TinyRandomLanguageModel.qwen3(headDim: 32) : try TinyRandomLanguageModel.qwen3.make(),
-            recorder: recorder)
+            recorder: recorder, allocatesQuantizedCache: allocatesQuantizedCache)
         let draft = withDraft ? container(try TinyRandomLanguageModel.qwen3.make()) : nil
         let engine = MLXSwiftEngine(promptCache: Self.noColdTier)
         await engine.installForTesting(
@@ -118,7 +119,7 @@ struct FullPathVLMEngineTests {
         #expect(record.recorded)
         let prompt = try #require(out.promptTokens)
         #expect(record.tokenCount > 0)
-        #expect(record.tokenCount <= prompt, "the generated tokens went into quantized layers")
+        #expect(record.tokenCount == prompt, "the layers were replaced at the end of the prompt")
         let next = try await collect(engine, request(turns: 3, kvBits: 4))
         #expect(next.cachedPromptTokens ?? 0 > 0, "the next kv_bits turn reuses it")
     }
@@ -148,6 +149,27 @@ struct FullPathVLMEngineTests {
         #expect(plain.cachedPromptTokens ?? 0 > 0)
         let cold = try await engine(family: .gemma4, quantizable: true)
         #expect(plain.text == (try await collect(cold, request(turns: 3))).text)
+    }
+
+    /// A model that allocates a quantized cache for `kvBits` (FalconH1 and
+    /// LFM2 in 3.33.0) is handed a full-precision one: the engine allocates
+    /// without the quantization fields and the iterator quantizes after
+    /// prefill. Otherwise its history-boundary snapshot would store
+    /// quantized layers, and a plain request would generate on them.
+    @Test
+    func aModelThatAllocatesAQuantizedCacheStillStoresFullPrecision() async throws {
+        let recorder = PrepareRecorder()
+        let engine = try await engine(
+            family: .gemma4, recorder: recorder, quantizable: true, allocatesQuantizedCache: true)
+        await engine.setForcedHistoryBoundary(BatchShapedProcessor.tokenCount(messages: 1))
+        _ = try await collect(engine, request(turns: 3, kvBits: 4))
+        await engine.setForcedHistoryBoundary(nil)
+        let record = try #require(await engine.lastPromptCacheRecord)
+        #expect(record.recorded)
+        let plain = try await collect(engine, request(turns: 5))
+        #expect(plain.cachedPromptTokens ?? 0 > 0)
+        let quantizedCalls = recorder.calls.filter(\.quantized)
+        #expect(quantizedCalls.isEmpty, "\(recorder.calls)")
     }
 
     /// With `quantized_kv_start` past the whole turn nothing is quantized,
@@ -471,7 +493,11 @@ private struct PrepareCall: Sendable, CustomStringConvertible {
     let tokensShape: [Int]
     let maskShape: [Int]?
     let hasImage: Bool
-    var description: String { "(offset \(cacheOffset), delta \(hasRopeDelta), tokens \(tokensShape))" }
+    /// Whether a layer of the cache handed in was quantized.
+    var quantized = false
+    var description: String {
+        "(offset \(cacheOffset), delta \(hasRopeDelta), tokens \(tokensShape), quantized \(quantized))"
+    }
 }
 
 private final class PrepareRecorder: Sendable {
@@ -488,10 +514,14 @@ private final class PrepareRecorder: Sendable {
 private final class RecordingModel: Module, LanguageModel {
     private let inner: any LanguageModel
     private let recorder: PrepareRecorder
+    /// Allocate `QuantizedKVCache` layers when the parameters carry
+    /// `kvBits`, as FalconH1's and LFM2's `newCache` do in mlx-swift-lm 3.33.0.
+    private let allocatesQuantizedCache: Bool
 
-    init(_ inner: any LanguageModel, recorder: PrepareRecorder) {
+    init(_ inner: any LanguageModel, recorder: PrepareRecorder, allocatesQuantizedCache: Bool = false) {
         self.inner = inner
         self.recorder = recorder
+        self.allocatesQuantizedCache = allocatesQuantizedCache
     }
 
     func prepare(
@@ -502,7 +532,8 @@ private final class RecordingModel: Module, LanguageModel {
             PrepareCall(
                 cacheOffset: cache.first?.offset ?? 0, hasRopeDelta: state?[key] != nil,
                 tokensShape: input.text.tokens.shape, maskShape: input.text.mask?.shape,
-                hasImage: input.image != nil))
+                hasImage: input.image != nil,
+                quantized: cache.contains { $0 is QuantizedKVCacheProtocol }))
         return try inner.prepare(
             LMInput(tokens: input.text.tokens.reshaped(-1)), cache: cache, state: state, prefill: prefill)
     }
@@ -516,7 +547,9 @@ private final class RecordingModel: Module, LanguageModel {
     }
 
     func newCache(parameters: GenerateParameters?) throws -> [KVCache] {
-        try inner.newCache(parameters: parameters)
+        let caches = try inner.newCache(parameters: parameters)
+        guard allocatesQuantizedCache, let bits = parameters?.kvBits else { return caches }
+        return caches.map { $0 is KVCacheSimple ? QuantizedKVCache(groupSize: 32, bits: bits) : $0 }
     }
 
     func cacheStatus(parameters: GenerateParameters?) throws -> KVCacheStatus {
