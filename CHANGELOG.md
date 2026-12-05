@@ -10,6 +10,23 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- **A request with `kv_bits` uses the prompt cache.** It used to skip it
+  entirely, so an agent that sent `kv_bits` prefilled its whole history on
+  every turn. Now it reuses what earlier turns stored, plain or `kv_bits`,
+  and stores its own turn, in the hot tier and on SSD. Entries stay full
+  precision: mlx-swift-lm 3.33.0 prefills a prompt at full precision and
+  quantizes after, so the full-precision layers the turn leaves behind are
+  stored, and a hit computes what the same turn computes cold. On models
+  with sliding-window layers (Gemma 4, Mellum 2), which are never quantized,
+  those layers are rewound to the quantized ones before the turn is stored.
+  A model with layers that cannot be rewound (the linear attention of Qwen
+  3.5/3.6) stores no entry for a `kv_bits` turn; it takes the
+  history-boundary snapshot, prefilled without quantization, as a plain
+  turn does. Checked on Gemma 4 E2B and E4B: a
+  growing conversation with `kv_bits: 4` reuses the cache every turn and
+  answers as it does cold. A request that combines `kv_bits` with
+  `logit_bias`, XTC, `logprobs` or `response_format`, where `kv_bits` has no
+  effect, no longer loses the prompt cache either.
 - **mlx-swift 0.33.0 and mlx-swift-lm 3.33.0.** The MLX core moves from
   v0.32.2 to v0.32.4. The fork of mlx-swift is rebuilt on 0.33.0 and carries
   two fixes where it carried five: four of the five are in the new core, the
