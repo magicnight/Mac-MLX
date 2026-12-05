@@ -63,9 +63,11 @@ struct FullPathVLMEngineTests {
 
     private func engine(
         family: FullPathVLM.Family, recorder: PrepareRecorder = PrepareRecorder(), withDraft: Bool = false,
-        reusesPrefixBeforeMedia: Bool = true
+        reusesPrefixBeforeMedia: Bool = true, quantizable: Bool = false
     ) async throws -> MLXSwiftEngine {
-        let target = RecordingModel(try TinyRandomLanguageModel.qwen3.make(), recorder: recorder)
+        let target = RecordingModel(
+            quantizable ? try TinyRandomLanguageModel.qwen3(headDim: 32) : try TinyRandomLanguageModel.qwen3.make(),
+            recorder: recorder)
         let draft = withDraft ? container(try TinyRandomLanguageModel.qwen3.make()) : nil
         let engine = MLXSwiftEngine(promptCache: Self.noColdTier)
         await engine.installForTesting(
@@ -81,7 +83,7 @@ struct FullPathVLMEngineTests {
     /// an image request would have.
     private func request(
         turns: Int, imageAt: Int? = nil, pixels: Bool = true, logprobs: Bool = false, draft: Bool = false,
-        kvBits: Int? = nil
+        kvBits: Int? = nil, quantizedKVStart: Int? = nil
     ) -> GenerateRequest {
         let picture = ImageAttachment(fileURL: URL(fileURLWithPath: "/nonexistent/cat.png"), mimeType: "image/png")
         let messages = (0..<turns).map {
@@ -93,11 +95,73 @@ struct FullPathVLMEngineTests {
         var parameters = GenerationParameters(temperature: 0, topP: 1.0, maxTokens: 3, stream: true)
         parameters.logprobs = logprobs
         parameters.kvBits = kvBits
+        parameters.quantizedKVStart = quantizedKVStart
         var request = GenerateRequest(model: "tiny-vlm", messages: messages, parameters: parameters)
         // `installForTesting` names the draft it holds `<model>-draft`, so
         // this keeps it rather than loading one.
         if draft { request.draftModelID = "tiny-vlm-draft" }
         return request
+    }
+
+    // MARK: kv_bits and the prompt cache
+
+    /// mlx-swift-lm 3.33.0 quantizes by replacing the iterator's
+    /// `KVCacheSimple` layers after prefill; the engine's own array keeps
+    /// them as they were, a full-precision snapshot of the prompt, and that
+    /// is what the turn stores: fewer positions than the whole turn, none of
+    /// them quantized.
+    @Test
+    func aKVBitsTurnStoresTheFullPrecisionPositionsItsCacheKept() async throws {
+        let engine = try await engine(family: .gemma4, quantizable: true)
+        let out = try await collect(engine, request(turns: 1, kvBits: 4))
+        let record = try #require(await engine.lastPromptCacheRecord)
+        #expect(record.recorded)
+        let prompt = try #require(out.promptTokens)
+        #expect(record.tokenCount > 0)
+        #expect(record.tokenCount <= prompt, "the generated tokens went into quantized layers")
+        let next = try await collect(engine, request(turns: 3, kvBits: 4))
+        #expect(next.cachedPromptTokens ?? 0 > 0, "the next kv_bits turn reuses it")
+    }
+
+    /// A hit hands the iterator a full-precision prefix, it prefills the
+    /// rest at full precision and quantizes after, which is what a cold
+    /// kv_bits run does over the whole prompt.
+    @Test
+    func aKVBitsTurnOnAHitAnswersAsItDoesCold() async throws {
+        let warm = try await engine(family: .gemma4, quantizable: true)
+        _ = try await collect(warm, request(turns: 1, kvBits: 4))
+        let hit = try await collect(warm, request(turns: 3, kvBits: 4))
+        #expect(hit.cachedPromptTokens ?? 0 > 0)
+        let cold = try await engine(family: .gemma4, quantizable: true)
+        let reference = try await collect(cold, request(turns: 3, kvBits: 4))
+        #expect(reference.cachedPromptTokens ?? 0 == 0)
+        #expect(hit.text == reference.text)
+    }
+
+    /// Entries are full precision whatever stored them, so a plain turn
+    /// reuses what a kv_bits turn left and answers as it does cold.
+    @Test
+    func aPlainTurnReusesWhatAKVBitsTurnStored() async throws {
+        let warm = try await engine(family: .gemma4, quantizable: true)
+        _ = try await collect(warm, request(turns: 1, kvBits: 4))
+        let plain = try await collect(warm, request(turns: 3))
+        #expect(plain.cachedPromptTokens ?? 0 > 0)
+        let cold = try await engine(family: .gemma4, quantizable: true)
+        #expect(plain.text == (try await collect(cold, request(turns: 3))).text)
+    }
+
+    /// With `quantized_kv_start` past the whole turn nothing is quantized,
+    /// and the turn stores what a plain turn stores.
+    @Test
+    func aKVBitsTurnThatQuantizedNothingStoresTheWholeTurn() async throws {
+        let engine = try await engine(family: .gemma4, quantizable: true)
+        _ = try await collect(engine, request(turns: 1, kvBits: 4, quantizedKVStart: 10_000))
+        let quantizing = try #require(await engine.lastPromptCacheRecord)
+        let plainEngine = try await self.engine(family: .gemma4, quantizable: true)
+        _ = try await collect(plainEngine, request(turns: 1))
+        let plain = try #require(await plainEngine.lastPromptCacheRecord)
+        #expect(quantizing.recorded)
+        #expect(quantizing.tokenCount == plain.tokenCount)
     }
 
     // MARK: Text prompts
@@ -295,14 +359,15 @@ struct FullPathVLMEngineTests {
         #expect(text.cachedPromptTokens ?? 0 > 0, "text requests keep the cache")
     }
 
-    /// `kv_bits` keeps a request off the cache whatever it carries (logprobs
-    /// keep the tiny model off quantization; the bypass reads `kv_bits` alone).
+    /// `kv_bits` no longer keeps a request off the cache: an image request
+    /// that carries it looks up the prefix before its first image like any
+    /// other (logprobs keep the tiny model off quantization).
     @Test
-    func anImageRequestThatBypassesTheCacheLooksNothingUp() async throws {
+    func anImageRequestWithKVBitsReusesThePrefixBeforeTheImage() async throws {
         let engine = try await engine(family: .gemma4)
         _ = try await collect(engine, request(turns: 3))
         let out = try await collect(engine, request(turns: 3, imageAt: 2, logprobs: true, kvBits: 4))
-        #expect(out.cachedPromptTokens ?? 0 == 0)
+        #expect(out.cachedPromptTokens ?? 0 > 0)
     }
 
     /// A text prompt with the image request's token ids finds nothing it

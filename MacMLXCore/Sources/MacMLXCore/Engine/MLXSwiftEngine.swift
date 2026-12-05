@@ -1033,9 +1033,13 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// request) OR when a LoRA adapter is resident (base and adapted weights share
     /// the same `modelID` key, so reusing a base-model entry for adapted weights —
     /// or vice versa — would poison the cache).
-    static func shouldBypassPromptCache(kvBits: Int?, adapterID: String?) -> Bool {
-        kvBits != nil || adapterID != nil
+    static func shouldBypassPromptCache(adapterID: String?) -> Bool {
+        adapterID != nil
     }
+
+    // STUB (test-first): replaced by the real rule.
+    static func turnKeyAfterKVQuantization(fullKey: [Int], caches: [any KVCache]) -> [Int]? { nil }
+    static func containsCompressedCache(_ caches: [any KVCache]) -> Bool { false }
 
     /// Reconcile the resident LoRA adapter with a request's `adapters` BEFORE
     /// generation. A no-op when they already match (the common case: no adapter,
@@ -1984,8 +1988,8 @@ public actor MLXSwiftEngine: InferenceEngine {
         // base-model cache entry would otherwise be wrongly reused for the adapted
         // model (different weights, same id) — and vice versa. `reconcileAdapter`
         // above has already settled `loadedAdapterID` for this request.
-        let bypassesForWeights = Self.shouldBypassPromptCache(
-            kvBits: sampling.kvBits, adapterID: loadedAdapterID)
+        let bypassesForWeights = sampling.kvBits != nil || Self.shouldBypassPromptCache(
+            adapterID: loadedAdapterID)
         let bypassPromptCache = carriesMedia || bypassesForWeights
 
         // Track C: a structured-output request must NOT speculate. A draft
