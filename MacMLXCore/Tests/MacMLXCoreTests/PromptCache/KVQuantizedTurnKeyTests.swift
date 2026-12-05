@@ -166,4 +166,44 @@ struct KVQuantizedTurnRewindTests {
         #expect(open.offset == 10, "no layer is rewound unless all can be")
         #expect(wrapped.offset == 10)
     }
+
+    /// LFM2's convolution layers (`RewindableConvolutionCache`) grow past
+    /// the replaced attention layers and keep a bounded history: rewound to
+    /// them they hold the state a cache fed only their positions holds.
+    @Test("A convolution layer within its rewind window is rewound to the replaced layers")
+    func rewindsAConvolutionLayerWithinItsWindow() throws {
+        let convolution = Self.convolution(rows: 10)
+        let caches: [any KVCache] = [Self.simple(6), convolution]
+        #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: caches)
+            == Array(0..<6))
+        #expect(convolution.offset == 6)
+        let state = try #require(convolution[0])
+        let expected = try #require(Self.convolution(rows: 6)[0])
+        #expect(MLX.arrayEqual(state, expected).item(Bool.self))
+    }
+
+    @Test("A convolution layer grown past its rewind window stores nothing")
+    func leavesAConvolutionLayerBeyondItsWindow() {
+        let convolution = Self.convolution(rows: 80)
+        let caches: [any KVCache] = [Self.simple(6), convolution]
+        #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Array(0..<80), caches: caches)
+            == nil)
+        #expect(convolution.offset == 80)
+    }
+
+    /// A convolution cache of state length 3 fed `rows` rows one at a time,
+    /// each row's values its position, the state the last 3 rows.
+    private static func convolution(rows: Int) -> RewindableConvolutionCache {
+        let cache = RewindableConvolutionCache(stateLength: 3)
+        var timeline = MLXArray.zeros([1, 3, 2])
+        for position in 0..<rows {
+            let row = MLXArray([Float(position + 1), Float(position + 1)]).reshaped([1, 1, 2])
+            let initial = timeline[0..., (timeline.dim(1) - 3)..., 0...]
+            timeline = concatenated([timeline, row], axis: 1)
+            cache.record(
+                input: row, initialState: initial,
+                currentState: timeline[0..., (timeline.dim(1) - 3)..., 0...])
+        }
+        return cache
+    }
 }

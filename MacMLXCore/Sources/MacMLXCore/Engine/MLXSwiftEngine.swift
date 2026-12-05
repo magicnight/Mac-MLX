@@ -2415,7 +2415,16 @@ public actor MLXSwiftEngine: InferenceEngine {
                 )
             }
         let workingCache = setup.cache.caches
-        if let history = setup.history, !Self.containsCompressedCache(history.snapshot.caches) {
+        // A snapshot that holds a quantized layer is never stored (see
+        // `containsCompressedCache`); with the allocation above none does.
+        let historyStored = setup.history.map { !Self.containsCompressedCache($0.snapshot.caches) } ?? false
+        if let history = setup.history, !historyStored {
+            await LogManager.shared.warning(
+                "Prompt cache history boundary — the snapshot at \(history.boundary) tokens holds a "
+                    + "quantized layer and is not stored (model=\(modelID))",
+                category: .inference)
+        }
+        if let history = setup.history, historyStored {
             // Stored now, while the generation runs: the snapshot holds the
             // prompt's first `boundary` tokens and nothing after, so it is
             // valid whatever the stream does next, a cancel included. `.user`
@@ -2595,7 +2604,7 @@ public actor MLXSwiftEngine: InferenceEngine {
                     fullKey
                 }
             let records = Self.recordsTurnEntry(
-                historySnapshotStored: setup.history != nil, caches: workingCache)
+                historySnapshotStored: historyStored, caches: workingCache)
             lastPromptCacheRecord = PromptCacheRecord(
                 tokenCount: key?.count ?? inputTokens.count + generatedTokenIDs.count,
                 heldPositions: workingCache.map(\.offset).max() ?? 0,
