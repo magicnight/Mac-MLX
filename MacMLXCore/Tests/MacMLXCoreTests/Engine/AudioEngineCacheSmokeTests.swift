@@ -5,14 +5,14 @@ import XCTest
 @testable import MacMLXCore
 
 /// Gated, network smoke for #135: an audio model loaded through `AudioEngine`
-/// must land in the app's cache and nowhere else. Six upstream speech-to-text
-/// families (voxtral, cohere, canary, wav2vec2/mms, lasr, moonshine) resolved
-/// their model a second time without the cache they were given, so the
-/// weights they read came from a second full download into `HubCache.default`;
-/// on the text-to-speech side Chatterbox and OmniVoice did the same for their
-/// whole model, and the Llama and Qwen3 voices and Echo for the codec they
-/// fetch from a second repo. The controlled fork passes the cache through;
-/// this test watches the default cache stay empty.
+/// must land in the app's cache and nowhere else. Upstream v0.1.5 resolved
+/// six speech-to-text families (voxtral, cohere, canary, wav2vec2/mms, lasr,
+/// moonshine) a second time without the cache they were given; v0.2.1 fixed
+/// those, and still fetches Chatterbox's and OmniVoice's whole model, and the
+/// codec of the Llama and Qwen3 voices and Echo, into `HubCache.default`.
+/// The controlled fork passes the cache through; this test watches the
+/// default cache stay empty. It does not watch `~/Documents/huggingface`,
+/// where swift-transformers' `HubApi.shared` writes.
 ///
 /// Self-skips unless ALL hold:
 ///   1. `requireMLXRuntimeOrSkip()` passes (loading weights needs Metal),
