@@ -1051,11 +1051,15 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// - Every `KVCacheSimple` layer at `fullKey.count`: nothing was replaced,
     ///   and the turn stores what a plain turn stores, `fullKey`.
     /// - Every `KVCacheSimple` layer at one `P` between 0 and `fullKey.count`,
-    ///   and no layer of another kind: the first `P` tokens.
+    ///   and every other layer at `P` or able to rewind exactly to it
+    ///   (`maxTrimCount`; a sliding window that has not wrapped): those
+    ///   layers are rewound to `P` in place, and the turn stores the first
+    ///   `P` tokens. Every layer is checked before any is rewound.
     /// - Anything else (layers that stopped at different positions, or one
-    ///   that kept growing past the replaced ones): nothing. A hybrid or
-    ///   sliding-window model then keeps its history-boundary snapshot, which
-    ///   is prefilled without quantization.
+    ///   that grew past them and cannot rewind exactly, such as a recurrent
+    ///   layer): nothing, and nothing is rewound. A hybrid model then keeps
+    ///   its history-boundary snapshot, which is prefilled without
+    ///   quantization.
     /// - A quantized layer in the array: nothing (``containsCompressedCache(_:)``).
     ///
     /// `CacheList`s are read through their leaves.
@@ -1066,9 +1070,14 @@ public actor MLXSwiftEngine: InferenceEngine {
         guard !simpleOffsets.isEmpty else { return fullKey }
         guard simpleOffsets.count == 1, let held = simpleOffsets.first else { return nil }
         if held == fullKey.count { return fullKey }
-        guard held > 0, held < fullKey.count,
-              leaves.allSatisfy({ $0 is KVCacheSimple })
+        guard held > 0, held < fullKey.count else { return nil }
+        let grown = leaves.filter { !($0 is KVCacheSimple) }
+        guard grown.allSatisfy({ $0.offset >= held && $0.offset - held <= $0.maxTrimCount })
         else { return nil }
+        for leaf in grown where leaf.offset > held {
+            _ = leaf.trim(leaf.offset - held)
+        }
+        guard grown.allSatisfy({ $0.offset == held }) else { return nil }
         return Array(fullKey.prefix(held))
     }
 
