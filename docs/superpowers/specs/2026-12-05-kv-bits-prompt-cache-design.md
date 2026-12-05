@@ -20,7 +20,8 @@ The bypass was put there so a `QuantizedKVCache` would never be stored and later
 
 **A. Entries stay full precision; kv_bits requests read and write them.** (Picked.)
 - Read: a `kv_bits` request looks up the prompt cache like a plain one. The hit is a full-precision prefix. The iterator prefills the suffix at full precision on top of it and converts after prefill, which is what a fresh 3.33.0 `kv_bits` run does over the whole prompt. So a hit and a cold run compute the same thing, up to prefill chunking, the same property the plain path's tests hold.
-- Write: after the generation, the `KVCacheSimple` layers in `workingCache` are a full-precision snapshot of the tokens processed before conversion. When every layer of the array stopped at the same offset P (all layers were converted at the same point, or none was), the engine stores it under the first P tokens of prompt + output, as an ordinary entry. Otherwise (a layer that cannot convert kept growing past P) the turn entry is not stored; the history-boundary snapshot, which hybrid models already take through a separate unquantized prefill, is still taken.
+- Write: after the generation, the `KVCacheSimple` layers in `workingCache` are a full-precision snapshot of the tokens processed before conversion, all at one offset P. Layers of other kinds kept growing to the end of the turn. Each of those is rewound to P when it can be rewound exactly (`n <= maxTrimCount`: a `RotatingKVCache` before its window wraps), and the array is then stored under the first P tokens of prompt + output, as an ordinary entry. When a layer cannot be rewound exactly (a `MambaCache`, a sliding window that has wrapped), the turn entry is not stored; the history-boundary snapshot, which such models already take through a separate unquantized prefill, is still taken.
+- Revision (2026-12-06, after the first real-weights run): the first draft stored nothing whenever a layer had grown past P. On Gemma 4 and Mellum 2, whose sliding-window layers never convert, a `kv_bits` turn then stored nothing at all while a plain turn reused every previous turn. Rewinding the grown layers keeps them on par.
 - No quantized cache is ever stored, so plain and `kv_bits` requests share every entry, the key does not change, and the SSD format does not change.
 - Cost: the hot tier holds full-precision snapshots for `kv_bits` traffic, inside the same byte budget as everything else. `kv_bits` still saves memory during generation, which is what it is for.
 
@@ -31,7 +32,7 @@ The bypass was put there so a `QuantizedKVCache` would never be stored and later
 ## Changes
 
 1. `shouldBypassPromptCache` no longer takes `kvBits`; adapters still bypass (the store is keyed by base model id). The custom pipeline, which ignores `kv_bits`, stops losing the cache as a side effect (today the bypass keys on `kv_bits` alone; `FullPathVLMEngineTests` pins that and will be updated).
-2. After a stock-path generation with `kv_bits`, the engine decides what to store from the layer offsets of `workingCache`: one common offset P > 0 ⇒ store under `(prompt + output)[0..<P]`; offsets that disagree ⇒ store no turn entry. A `CacheList` reports offset 0, so the check reads its children, as `cacheNeedsHistorySnapshot` already does. The rule lives in one pure function so it can be tested without a model.
+2. After a stock-path generation with `kv_bits`, the engine decides what to store from the layer offsets of `workingCache`: the `KVCacheSimple` layers at one common offset P > 0, and every other layer at P or exactly rewindable to it ⇒ rewind those and store under `(prompt + output)[0..<P]`; otherwise ⇒ store no turn entry. A `CacheList` reports offset 0, so the check reads its leaves, as `cacheNeedsHistorySnapshot` already does. The rule checks every layer before it rewinds any, and lives in one function so it can be tested without a model.
 3. Before any store, a guard rejects an array that contains a `QuantizedKVCache` (or any `QuantizedKVCacheProtocol` / `TurboQuantKVCache` leaf). With the rule above this never fires; it is there so a later upstream change (eager quantization, a public iterator cache) cannot leak a quantized entry into a plain request without a test failing.
 4. The history-boundary snapshot path is enabled for `kv_bits` requests (today it is off because the whole cache is bypassed). It already prefills without a quantization plan.
 5. Stale comments are corrected (the one at ~2104 says the iterator mutates the cache in place).
@@ -41,13 +42,13 @@ Unchanged: the speculative and VLM paths (they never use the prompt cache), batc
 
 ## Tests (written first, each failing before the change)
 
-- Pure: the store rule (common offset ⇒ key length P; mixed offsets ⇒ nothing; `CacheList` children; nothing converted ⇒ full key), and the quantized-leaf guard.
+- Pure: the store rule (common offset ⇒ key length P; mixed offsets ⇒ nothing; `CacheList` children; nothing converted ⇒ full key; a sliding-window layer that can rewind is rewound to P, one that cannot store nothing, and nothing is rewound then), and the quantized-leaf guard.
 - `shouldBypassPromptCache` truth table without `kvBits`.
 - Engine, gated E2E on a real checkpoint (Qwen3 4-bit or one of the local ones), modelled on `PromptCacheIncrementalPrefillE2ETests`:
   - a growing conversation with `kv_bits: 4` reuses its prefix (cached tokens > 0) and produces the same tokens as the same turn run cold with `kv_bits: 4`;
   - a plain turn after a `kv_bits` turn hits an entry the `kv_bits` turn stored, and produces the same tokens as cold;
   - with `quantized_kv_start` larger than the prompt, the stored key length follows the conversion point;
-  - a hybrid model (Qwen 3.5/3.6 or Gemma 4) with `kv_bits` stores no turn entry but reuses the history-boundary snapshot.
+  - on Gemma 4 (sliding-window layers), `kv_bits` turns reuse the cache turn after turn as plain turns do; Qwen 3.5 reuses nothing on a conversation this short whether or not `kv_bits` is set, so it is not the model for this check.
 - Mutation check: reintroducing the old bypass, or storing at the wrong P, fails a test.
 
 ## Out of scope

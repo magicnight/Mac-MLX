@@ -1,5 +1,6 @@
 // Copyright © 2026 macMLX. English comments only.
 
+import MLX
 import MLXLMCommon
 import Testing
 
@@ -58,7 +59,10 @@ struct KVQuantizedTurnKeyTests {
             == nil)
     }
 
-    @Test("A layer that kept growing past the replaced ones stores nothing")
+    /// A layer of another kind that grew past the replaced ones and cannot
+    /// rewind exactly (here a sliding window holding no rows it could rewind,
+    /// and a recurrent layer, which never can) leaves nothing to store.
+    @Test("A layer that kept growing and cannot rewind stores nothing")
     func storesNothingWhenALayerKeptGrowing() {
         let rotating: [any KVCache] = [Self.simple(6), Self.rotating(10)]
         #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: rotating)
@@ -97,5 +101,52 @@ struct KVQuantizedTurnKeyTests {
         #expect(MLXSwiftEngine.containsCompressedCache(nested))
         #expect(!MLXSwiftEngine.containsCompressedCache([Self.simple(10), Self.rotating(10)]))
         #expect(!MLXSwiftEngine.containsCompressedCache([CacheList(MambaCache(), Self.simple(3))]))
+    }
+}
+
+/// The rewind half of ``MLXSwiftEngine/turnKeyAfterKVQuantization(fullKey:caches:)``
+/// on caches that hold real rows: a sliding-window layer that grew past the
+/// replaced layers is rewound to them when it can be rewound exactly, and
+/// nothing is rewound when any layer cannot be.
+@Suite(
+    "kv_bits turn key, rewinding grown layers",
+    .serialized, .enabled(if: mlxMetallibIsAvailable, "needs the MLX Metal library"))
+@MLXTestActor
+struct KVQuantizedTurnRewindTests {
+
+    private static let fullKey = Array(0..<10)
+
+    private static func simple(_ offset: Int) -> KVCacheSimple {
+        let cache = KVCacheSimple()
+        cache.offset = offset
+        return cache
+    }
+
+    /// A sliding window of `maxSize` rows that has been fed `positions`.
+    private static func window(maxSize: Int, positions: Int) -> RotatingKVCache {
+        let cache = RotatingKVCache(maxSize: maxSize)
+        let rows = MLXArray.zeros([1, 2, positions, 8])
+        _ = cache.update(keys: rows, values: rows)
+        return cache
+    }
+
+    @Test("A sliding window that has not wrapped is rewound to the replaced layers")
+    func rewindsAWindowThatHasNotWrapped() {
+        let window = Self.window(maxSize: 512, positions: 10)
+        let caches: [any KVCache] = [Self.simple(6), window]
+        #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: caches)
+            == Array(0..<6))
+        #expect(window.offset == 6)
+    }
+
+    @Test("A wrapped window stores nothing and nothing is rewound")
+    func leavesEverythingWhenAWindowHasWrapped() {
+        let open = Self.window(maxSize: 512, positions: 10)
+        let wrapped = Self.window(maxSize: 4, positions: 10)
+        let caches: [any KVCache] = [Self.simple(6), open, wrapped]
+        #expect(MLXSwiftEngine.turnKeyAfterKVQuantization(fullKey: Self.fullKey, caches: caches)
+            == nil)
+        #expect(open.offset == 10, "no layer is rewound unless all can be")
+        #expect(wrapped.offset == 10)
     }
 }

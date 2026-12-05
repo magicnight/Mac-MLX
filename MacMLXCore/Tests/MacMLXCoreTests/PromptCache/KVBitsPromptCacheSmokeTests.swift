@@ -13,20 +13,20 @@ import XCTest
 /// reuses what the `kv_bits` turns left. Greedy decoding, so a divergence in
 /// what the hit hands the iterator shows up as different text.
 ///
-/// The local checkpoints are hybrid (Qwen 3.5: linear attention) or have
-/// sliding-window layers (Gemma 4). On those, quantization replaces the full
-/// attention layers while the others keep growing, so a `kv_bits` turn stores
-/// no entry of its own and the reuse comes from the history-boundary
-/// snapshot, which is prefilled without quantization. The dense case, where
-/// the turn stores the full-precision positions its cache kept, is
-/// `FullPathVLMEngineTests` on a tiny model.
+/// Gemma 4 has sliding-window layers, which never quantize: they keep
+/// growing after the full-attention layers are replaced, and the turn
+/// rewinds them to the replaced layers before it stores the entry, so
+/// `kv_bits` turns reuse the cache turn after turn as plain turns do. Qwen 3.5
+/// (linear attention, which cannot rewind) reuses nothing on a conversation
+/// this short with or without `kv_bits`, so it is not the model for this
+/// check. The dense case is `FullPathVLMEngineTests` on a tiny model.
 ///
 /// Self-skips unless ALL hold:
 ///   1. `requireMLXRuntimeOrSkip()` (real Metal, i.e. xcodebuild),
 ///   2. env `MACMLX_RUN_KV_BITS_E2E=1`,
 ///   3. a model is on disk: env `MACMLX_KV_BITS_MODEL` names a directory
-///      under `~/.mac-mlx/models`, else `Qwen3.5-4B-MLX-8bit` or
-///      `gemma-4-e2b-it-8bit`.
+///      under `~/.mac-mlx/models`, else `gemma-4-e2b-it-8bit` or
+///      `gemma-4-e4b-it-8bit`.
 final class KVBitsPromptCacheSmokeTests: XCTestCase {
 
     private func modelDirectory() -> URL? {
@@ -36,7 +36,7 @@ final class KVBitsPromptCacheSmokeTests: XCTestCase {
         if let override = ProcessInfo.processInfo.environment["MACMLX_KV_BITS_MODEL"] {
             candidates.append(override)
         }
-        candidates.append(contentsOf: ["Qwen3.5-4B-MLX-8bit", "gemma-4-e2b-it-8bit"])
+        candidates.append(contentsOf: ["gemma-4-e2b-it-8bit", "gemma-4-e4b-it-8bit"])
         for name in candidates {
             let dir = root.appending(path: name, directoryHint: .isDirectory)
             if FileManager.default.fileExists(atPath: dir.path) { return dir }
