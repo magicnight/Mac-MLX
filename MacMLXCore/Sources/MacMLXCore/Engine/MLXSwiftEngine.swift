@@ -1046,7 +1046,11 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// `quantizedKVStart`. The engine's array still holds the replaced
     /// `KVCacheSimple` layers, unchanged since then: a full-precision snapshot
     /// of their first `offset` positions. Layers of any other kind are never
-    /// replaced and keep growing to the end of the turn.
+    /// replaced and keep growing to the end of the turn. The leaves of a
+    /// `CacheList` are replaced inside the list itself, so the engine sees
+    /// them quantized and such a turn stores nothing. The engine allocates
+    /// without the quantization fields (``cacheAllocationParameters(_:)``),
+    /// so a model that would allocate quantized layers up front does not.
     ///
     /// - Every `KVCacheSimple` layer at `fullKey.count`: nothing was replaced,
     ///   and the turn stores what a plain turn stores, `fullKey`.
@@ -1079,6 +1083,17 @@ public actor MLXSwiftEngine: InferenceEngine {
         }
         guard grown.allSatisfy({ $0.offset == held }) else { return nil }
         return Array(fullKey.prefix(held))
+    }
+
+    /// `parameters` without KV-cache quantization (`kvBits`, `kvScheme`), for
+    /// allocating the cache the prompt cache will store. The capacity
+    /// (`maxKVSize`) stays. The iterator still gets `parameters` and quantizes
+    /// after prefill.
+    static func cacheAllocationParameters(_ parameters: GenerateParameters) -> GenerateParameters {
+        var allocation = parameters
+        allocation.kvBits = nil
+        allocation.kvScheme = nil
+        return allocation
     }
 
     /// Whether `caches` hold a quantized or otherwise compressed layer. The
@@ -2241,7 +2256,9 @@ public actor MLXSwiftEngine: InferenceEngine {
         // that reference straight through; otherwise we ask the model to
         // allocate a fresh `[KVCache]`. We hold onto the same array so we
         // can save it after generation (KVCache is class-bound, so the
-        // iterator populates our instances in place).
+        // iterator populates our instances in place, until KV quantization
+        // replaces a layer in the iterator's own array; see
+        // `turnKeyAfterKVQuantization`).
         //
         // `KVCache` is not `Sendable`, and `LMInput` is not `Sendable`
         // either. Route both through the `perform(nonSendable:_:)`
@@ -2281,8 +2298,13 @@ public actor MLXSwiftEngine: InferenceEngine {
             mediaHead: (prefilledTokens: Int, seconds: TimeInterval)?
         ) =
             try await container.perform(nonSendable: inputBox) { context, inputBox in
+                // Allocated without the KV-quantization fields: the iterator
+                // quantizes after prefill from `generateParams` either way,
+                // and a model that would otherwise allocate quantized layers
+                // (FalconH1 and LFM2 in 3.33.0) then leaves full-precision
+                // layers behind for the prompt cache, as every other does.
                 let cache: [any KVCache] = try priorCacheBox?.caches
-                    ?? context.model.newCache(parameters: generateParams)
+                    ?? context.model.newCache(parameters: Self.cacheAllocationParameters(generateParams))
 
                 // History boundary: prefill `[reused, boundary)` into the
                 // working cache, keep an evaluated copy of it, and hand the
@@ -2393,7 +2415,7 @@ public actor MLXSwiftEngine: InferenceEngine {
                 )
             }
         let workingCache = setup.cache.caches
-        if let history = setup.history {
+        if let history = setup.history, !Self.containsCompressedCache(history.snapshot.caches) {
             // Stored now, while the generation runs: the snapshot holds the
             // prompt's first `boundary` tokens and nothing after, so it is
             // valid whatever the stream does next, a cancel included. `.user`
