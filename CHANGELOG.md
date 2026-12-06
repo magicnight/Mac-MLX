@@ -10,6 +10,32 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- **A request with `kv_bits` uses the prompt cache.** It used to skip it
+  entirely, so an agent that sent `kv_bits` prefilled its whole history on
+  every turn. Now it reuses what earlier turns stored, plain or `kv_bits`,
+  and stores its own turn, in the hot tier and on SSD. Entries stay full
+  precision: the cache is allocated at full precision and mlx-swift-lm
+  3.33.0 quantizes it after prefill, so the full-precision layers the turn
+  leaves behind are what is stored, and a hit computes what the same turn
+  computes cold. On models with sliding-window layers (Gemma 4, Mellum 2),
+  which are never quantized, those layers are rewound to the quantized ones
+  before the turn is stored, which works while the conversation fits the
+  window; past it the turn stores no entry. A model with layers that cannot
+  be rewound (the linear attention of Qwen 3.5/3.6) stores no entry for a
+  `kv_bits` turn; it takes the history-boundary snapshot, prefilled without
+  quantization, as a plain turn does. Checked on Gemma 4 E2B and E4B: a
+  growing conversation with `kv_bits: 4` reuses the cache every turn and
+  answers as it does cold. Two side effects. FalconH1 and LFM2, whose cache
+  3.33.0 builds quantized from the first token when `kv_bits` is set, now
+  prefill at full precision and quantize after, as every other model does,
+  on every path that uses the prompt cache (the speculative and image paths
+  are unchanged); a long prompt then needs the full-precision cache's memory
+  during prefill, where it needed the quantized one's. LFM2 stores its
+  `kv_bits` turns like the others; FalconH1, whose attention layers sit
+  inside lists that are quantized in place, keeps only its history-boundary
+  snapshot. And a request that combines `kv_bits` with `logit_bias`, XTC,
+  `logprobs` or `response_format`, where `kv_bits` has no effect, no longer
+  loses the prompt cache.
 - **mlx-swift 0.33.0 and mlx-swift-lm 3.33.0.** The MLX core moves from
   v0.32.2 to v0.32.4. The fork of mlx-swift is rebuilt on 0.33.0 and carries
   two fixes where it carried five: four of the five are in the new core, the

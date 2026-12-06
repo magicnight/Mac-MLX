@@ -112,16 +112,14 @@ struct TrackEAdapterLogicTests {
 
     // MARK: Prompt-cache bypass predicate
 
-    @Test("prompt cache is bypassed while an adapter is resident (or KV quantizing)")
+    @Test("prompt cache is bypassed while an adapter is resident, and only then")
     func bypassPromptCacheWhileAdapted() {
         // A resident adapter forces bypass — base and adapted weights share the
         // base modelID cache key, so reuse would poison it.
-        #expect(MLXSwiftEngine.shouldBypassPromptCache(kvBits: nil, adapterID: "a"))
-        // KV quantization also forces bypass.
-        #expect(MLXSwiftEngine.shouldBypassPromptCache(kvBits: 4, adapterID: nil))
-        #expect(MLXSwiftEngine.shouldBypassPromptCache(kvBits: 4, adapterID: "a"))
-        // Neither → the cache is used.
-        #expect(!MLXSwiftEngine.shouldBypassPromptCache(kvBits: nil, adapterID: nil))
+        #expect(MLXSwiftEngine.shouldBypassPromptCache(adapterID: "a"))
+        // No adapter → the cache is used. `kv_bits` no longer bypasses it: its
+        // entries are stored at full precision (see `KVQuantizedTurnKeyTests`).
+        #expect(!MLXSwiftEngine.shouldBypassPromptCache(adapterID: nil))
     }
 
     // MARK: GenerateRequest.adapters normalization + Codable

@@ -1028,13 +1028,101 @@ public actor MLXSwiftEngine: InferenceEngine {
     }
 
     /// Whether a request must skip the base-`modelID`-keyed prompt cache. Pure so
-    /// the bypass rule is unit-testable without a model. Bypass when quantizing the
-    /// KV cache (a `QuantizedKVCache` snapshot must not leak into a later plain
-    /// request) OR when a LoRA adapter is resident (base and adapted weights share
-    /// the same `modelID` key, so reusing a base-model entry for adapted weights —
-    /// or vice versa — would poison the cache).
-    static func shouldBypassPromptCache(kvBits: Int?, adapterID: String?) -> Bool {
-        kvBits != nil || adapterID != nil
+    /// the bypass rule is unit-testable without a model. Bypass when a LoRA
+    /// adapter is resident: base and adapted weights share the same `modelID`
+    /// key, so reusing a base-model entry for adapted weights — or vice versa —
+    /// would poison the cache. `kv_bits` does not bypass it: what a `kv_bits`
+    /// turn stores is full precision (``turnKeyAfterKVQuantization(fullKey:caches:)``).
+    static func shouldBypassPromptCache(adapterID: String?) -> Bool {
+        adapterID != nil
+    }
+
+    /// The key a `kv_bits` turn stores its cache under, or nil to store
+    /// nothing.
+    ///
+    /// mlx-swift-lm 3.33.0 quantizes by replacing the iterator's
+    /// `KVCacheSimple` layers with new `QuantizedKVCache` objects, after
+    /// prefill and after each decode step once a layer passes
+    /// `quantizedKVStart`. The engine's array still holds the replaced
+    /// `KVCacheSimple` layers, unchanged since then: a full-precision snapshot
+    /// of their first `offset` positions. Layers of any other kind are never
+    /// replaced and keep growing to the end of the turn. The leaves of a
+    /// `CacheList` are replaced inside the list itself, so the engine sees
+    /// them quantized and such a turn stores nothing. The engine allocates
+    /// without the quantization fields (``cacheAllocationParameters(_:)``),
+    /// so a model that would allocate quantized layers up front does not.
+    ///
+    /// - Every `KVCacheSimple` layer at `fullKey.count`: nothing was replaced,
+    ///   and the turn stores what a plain turn stores, `fullKey`.
+    /// - Every `KVCacheSimple` layer at one `P` between 0 and `fullKey.count`,
+    ///   and every other layer at `P` or able to rewind exactly to it
+    ///   (`maxTrimCount`; a sliding window that has not wrapped): those
+    ///   layers are rewound to `P` in place, and the turn stores the first
+    ///   `P` tokens. Every layer is checked before any is rewound.
+    /// - Anything else (layers that stopped at different positions, or one
+    ///   that grew past them and cannot rewind exactly, such as a recurrent
+    ///   layer): nothing, and nothing is rewound. A hybrid model then keeps
+    ///   its history-boundary snapshot, which is prefilled without
+    ///   quantization.
+    /// - A quantized layer in the array: nothing (``containsCompressedCache(_:)``).
+    ///
+    /// `CacheList`s are read through their leaves.
+    static func turnKeyAfterKVQuantization(fullKey: [Int], caches: [any KVCache]) -> [Int]? {
+        guard !containsCompressedCache(caches) else { return nil }
+        let leaves = cacheLeaves(caches)
+        let simpleOffsets = Set(leaves.filter { $0 is KVCacheSimple }.map(\.offset))
+        guard !simpleOffsets.isEmpty else { return fullKey }
+        guard simpleOffsets.count == 1, let held = simpleOffsets.first else { return nil }
+        if held == fullKey.count { return fullKey }
+        guard held > 0, held < fullKey.count else { return nil }
+        let grown = leaves.filter { !($0 is KVCacheSimple) }
+        guard grown.allSatisfy({ $0.offset >= held && $0.offset - held <= $0.maxTrimCount })
+        else { return nil }
+        for leaf in grown where leaf.offset > held {
+            _ = leaf.trim(leaf.offset - held)
+        }
+        guard grown.allSatisfy({ $0.offset == held }) else { return nil }
+        return Array(fullKey.prefix(held))
+    }
+
+    /// `parameters` without KV-cache quantization (`kvBits`, `kvScheme`), for
+    /// allocating the cache the prompt cache will store. The capacity
+    /// (`maxKVSize`) stays. The iterator still gets `parameters` and quantizes
+    /// after prefill.
+    static func cacheAllocationParameters(_ parameters: GenerateParameters) -> GenerateParameters {
+        var allocation = parameters
+        allocation.kvBits = nil
+        allocation.kvScheme = nil
+        return allocation
+    }
+
+    /// Whether `caches` hold a quantized or otherwise compressed layer. The
+    /// prompt cache stores full precision only: a compressed entry handed to
+    /// a plain request would be generated on as it is (3.33.0 validates
+    /// nothing for a request without a KV configuration). `CacheList`s are
+    /// searched to their leaves.
+    static func containsCompressedCache(_ caches: [any KVCache]) -> Bool {
+        cacheLeaves(caches).contains {
+            $0 is QuantizedKVCacheProtocol || $0 is TurboQuantKVCache
+                || $0 is VarianceNormalizedKVCache
+        }
+    }
+
+    /// Every leaf of `caches`, `CacheList`s opened.
+    private static func cacheLeaves(_ caches: [any KVCache]) -> [any KVCache] {
+        var leaves: [any KVCache] = []
+        for cache in caches {
+            if let list = cache as? CacheList {
+                // `mapChildren` walks every leaf; each is returned unchanged.
+                list.mapChildren { leaf in
+                    leaves.append(leaf)
+                    return leaf
+                }
+            } else {
+                leaves.append(cache)
+            }
+        }
+        return leaves
     }
 
     /// Reconcile the resident LoRA adapter with a request's `adapters` BEFORE
@@ -1968,8 +2056,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         // (built from `generateParams`), which the custom pipeline bypasses — so a
         // request that combines `kv_bits` with a custom feature gets no
         // quantization. Log it rather than silently drop it (the field docs the
-        // exclusion too), and bypass the prompt cache when quantizing so a
-        // `QuantizedKVCache` snapshot never leaks into a later plain request.
+        // exclusion too).
         if sampling.kvBits != nil, usesCustomPipeline {
             await LogManager.shared.debug(
                 "kv_bits is ignored when combined with logit_bias / XTC / logprobs / "
@@ -1978,14 +2065,12 @@ public actor MLXSwiftEngine: InferenceEngine {
                 category: .inference
             )
         }
-        // Bypass the prompt cache when quantizing the KV cache (a QuantizedKVCache
-        // snapshot must not leak into a later plain request) OR when a LoRA adapter
+        // Bypass the prompt cache when a LoRA adapter
         // is resident: `promptCacheStore` is keyed by the BASE `modelID` only, so a
         // base-model cache entry would otherwise be wrongly reused for the adapted
         // model (different weights, same id) — and vice versa. `reconcileAdapter`
         // above has already settled `loadedAdapterID` for this request.
-        let bypassesForWeights = Self.shouldBypassPromptCache(
-            kvBits: sampling.kvBits, adapterID: loadedAdapterID)
+        let bypassesForWeights = Self.shouldBypassPromptCache(adapterID: loadedAdapterID)
         let bypassPromptCache = carriesMedia || bypassesForWeights
 
         // Track C: a structured-output request must NOT speculate. A draft
@@ -2100,12 +2185,10 @@ public actor MLXSwiftEngine: InferenceEngine {
         // the iterator allocate a fresh cache inside `generateTokensTask`. This is
         // what turns a tool-loop / multi-turn agent's per-turn full cold
         // prefill into an incremental one (only the newly-appended tokens).
-        // Skip the prompt cache entirely when quantizing the KV cache: the
-        // iterator mutates a `KVCacheSimple` into a `QuantizedKVCache` mid-stream,
-        // and storing that back would hand a later plain request a quantized
-        // snapshot it never asked for. A `kv_bits` request therefore always cold-
-        // prefills and never persists its cache (mirrors the speculative path's
-        // deliberate prompt-cache bypass).
+        // A `kv_bits` request looks up the cache like any other: entries are
+        // full precision, and a 3.33.0 iterator prefills the suffix at full
+        // precision on top of the hit and quantizes after, which is what a
+        // cold `kv_bits` run does over the whole prompt.
         // An image request bypasses the cache for everything but this lookup,
         // and looks up only the prefix before its first media block. Its
         // remainder is sliced on the last axis below, so it must keep the
@@ -2173,7 +2256,9 @@ public actor MLXSwiftEngine: InferenceEngine {
         // that reference straight through; otherwise we ask the model to
         // allocate a fresh `[KVCache]`. We hold onto the same array so we
         // can save it after generation (KVCache is class-bound, so the
-        // iterator populates our instances in place).
+        // iterator populates our instances in place, until KV quantization
+        // replaces a layer in the iterator's own array; see
+        // `turnKeyAfterKVQuantization`).
         //
         // `KVCache` is not `Sendable`, and `LMInput` is not `Sendable`
         // either. Route both through the `perform(nonSendable:_:)`
@@ -2213,8 +2298,13 @@ public actor MLXSwiftEngine: InferenceEngine {
             mediaHead: (prefilledTokens: Int, seconds: TimeInterval)?
         ) =
             try await container.perform(nonSendable: inputBox) { context, inputBox in
+                // Allocated without the KV-quantization fields: the iterator
+                // quantizes after prefill from `generateParams` either way,
+                // and a model that would otherwise allocate quantized layers
+                // (FalconH1 and LFM2 in 3.33.0) then leaves full-precision
+                // layers behind for the prompt cache, as every other does.
                 let cache: [any KVCache] = try priorCacheBox?.caches
-                    ?? context.model.newCache(parameters: generateParams)
+                    ?? context.model.newCache(parameters: Self.cacheAllocationParameters(generateParams))
 
                 // History boundary: prefill `[reused, boundary)` into the
                 // working cache, keep an evaluated copy of it, and hand the
@@ -2325,7 +2415,16 @@ public actor MLXSwiftEngine: InferenceEngine {
                 )
             }
         let workingCache = setup.cache.caches
-        if let history = setup.history {
+        // A snapshot that holds a quantized layer is never stored (see
+        // `containsCompressedCache`); with the allocation above none does.
+        let historyStored = setup.history.map { !Self.containsCompressedCache($0.snapshot.caches) } ?? false
+        if let history = setup.history, !historyStored {
+            await LogManager.shared.warning(
+                "Prompt cache history boundary — the snapshot at \(history.boundary) tokens holds a "
+                    + "quantized layer and is not stored (model=\(modelID))",
+                category: .inference)
+        }
+        if let history = setup.history, historyStored {
             // Stored now, while the generation runs: the snapshot holds the
             // prompt's first `boundary` tokens and nothing after, so it is
             // valid whatever the stream does next, a cancel included. `.user`
@@ -2486,18 +2585,26 @@ public actor MLXSwiftEngine: InferenceEngine {
         // so it now reflects the prompt, the generated tokens, and the stop
         // token when the stream ended on one: the iterator had stepped it
         // before the loop saw it, so its position is in the cache and belongs
-        // in the key (#142; see `promptCacheKey`). Skipped when quantizing the
-        // KV cache (see `bypassPromptCache`) so a `QuantizedKVCache` snapshot
-        // is never persisted for later plain reuse, and when this turn stored
-        // a history-boundary snapshot of a cache that cannot be trimmed (see
-        // `recordsTurnEntry`).
+        // in the key (#142; see `promptCacheKey`). A `kv_bits` turn whose
+        // layers were quantized stores the full-precision positions the array
+        // kept, or nothing (`turnKeyAfterKVQuantization`); a quantized layer
+        // is never stored. Skipped when this turn stored a history-boundary
+        // snapshot of a cache that cannot be trimmed (see `recordsTurnEntry`).
         if !bypassPromptCache {
-            let key = Self.promptCacheKey(
+            let fullKey = Self.promptCacheKey(
                 inputTokens: inputTokens, generatedTokenIDs: generatedTokenIDs,
                 terminalStopToken: stopTokens.terminal, tokenAfterStopToken: stopTokens.tokenAfterTerminal,
                 stopReason: completionInfo?.stopReason)
+            let key: [Int]? =
+                if let fullKey, sampling.kvBits != nil {
+                    Self.turnKeyAfterKVQuantization(fullKey: fullKey, caches: workingCache)
+                } else if Self.containsCompressedCache(workingCache) {
+                    nil
+                } else {
+                    fullKey
+                }
             let records = Self.recordsTurnEntry(
-                historySnapshotStored: setup.history != nil, caches: workingCache)
+                historySnapshotStored: historyStored, caches: workingCache)
             lastPromptCacheRecord = PromptCacheRecord(
                 tokenCount: key?.count ?? inputTokens.count + generatedTokenIDs.count,
                 heldPositions: workingCache.map(\.offset).max() ?? 0,
@@ -2514,6 +2621,11 @@ public actor MLXSwiftEngine: InferenceEngine {
                     snapshot: PromptCacheSnapshot(workingCache),
                     modelFingerprint: modelFingerprint
                 )
+            } else if fullKey != nil {
+                await LogManager.shared.debug(
+                    "Prompt cache: no full-precision cache to store for this turn (a layer was "
+                        + "quantized, or layers stopped at different positions) (model=\(modelID))",
+                    category: .inference)
             } else if stopTokens.tokenAfterTerminal {
                 await LogManager.shared.warning(
                     "Prompt cache: the loop delivered a token after the stop token, so the "
