@@ -1,5 +1,5 @@
 {
-  "originHash" : "9b859b183cfe7ec0e250b8932159549215e3eed6c2a15518e8ccdd9bb5f2c42b",
+  "originHash" : "bb9b34d020d5916dc00c523e1182a7d323a388807abf5ba95b8ee22d9282d1e2",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -39,9 +39,10 @@
     {
       "identity" : "mlx-swift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/magicnight/mlx-swift.git",
+      "location" : "https://github.com/ml-explore/mlx-swift.git",
       "state" : {
-        "revision" : "93d2883825528ea962ba2c1a3679c978c3e08053"
+        "revision" : "4838dd67987ffb10bfa75005cdf5f8766171d3e8",
+        "version" : "0.33.1"
       }
     },
     {

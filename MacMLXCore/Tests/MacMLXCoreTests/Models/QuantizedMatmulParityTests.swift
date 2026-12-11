@@ -4,9 +4,9 @@ import MLX
 @testable import MacMLXCore
 
 /// Quantized-matmul defects that produced silently wrong numbers — no crash,
-/// no NaN guard — which is exactly the failure mode the fork's release scan
-/// (`scripts/scan-upstream-mlx-fixes.sh`) exists to stop shipping. Two kinds
-/// of guard live here.
+/// no NaN guard — the failure mode that kept the engine on a fork carrying
+/// upstream fixes until mlx-swift 0.33.1 had them all
+/// (`.claude/distribution.md`). Two kinds of guard live here.
 ///
 /// Regression guards for fixes now in the vendored core (v0.32.2), kept so a
 /// base that lost them would be caught:
@@ -19,8 +19,8 @@ import MLX
 /// - `ml-explore/mlx#4251` — `qvm_split_k` floored its grid and left the tail
 ///   columns undispatched at group size 32.
 ///
-/// Guards for two of the five fixes the fork carries ahead of its base — both in
-/// core v0.32.3 only, both on the sorted-RHS NAX MoE path: `mlx#3922` and
+/// Guards for two fixes the fork carried ahead of its v0.32.2 base, both in
+/// core since v0.32.3 and both on the sorted-RHS NAX MoE path: `mlx#3922` and
 /// `mlx#4009`. Each was run against the fork's unpatched base first and failed
 /// with its mechanism's fingerprint.
 ///

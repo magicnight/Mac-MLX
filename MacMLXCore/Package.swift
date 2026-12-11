@@ -8,68 +8,37 @@ let package = Package(
         .library(name: "MacMLXCore", targets: ["MacMLXCore"]),
     ],
     dependencies: [
-        // CONTROLLED MINIMAL FORK (master plan §1.1, rebased 2026-11-21):
-        // upstream mlx-swift 0.33.0, which vendors core v0.32.4, plus TWO
-        // upstream fixes that no mlx-swift release carries:
+        // mlx-swift, from upstream. The floor is 0.33.1, the first release whose
+        // core (v0.32.5) contains the two fixes a fork was kept for until
+        // 2026-12, each checked by ancestry against the vendored commit:
+        //   - ml-explore/mlx#4775: affine quantize started its maximum at 0,
+        //     so an all-negative group got the range [min, 0].
+        //     AffineQuantizeSignedGroupTests.
+        //   - ml-explore/mlx#4903 (the fix for #4832): the JIT source for the
+        //     NAX attention kernel at head dimension 256 or 512 failed to
+        //     build and ended the process; Gemma 4's prefill reaches it on the
+        //     M5 GPU. SDPASplitDKernelJITTests.
+        // mlx-swift-lm and mlx-audio-swift both accept 0.33.0, which has
+        // neither, so the floor is what keeps a resolve off it.
         //
-        //   - ml-explore/mlx#4775 (mlx main, after core v0.32.4) — GPU affine
-        //     quantize started its maximum at 0, so an all-negative group was
-        //     quantized over [min, 0]. Reachable through the quantized KV cache
-        //     (kv_bits). Reproduced here against upstream 0.33.0: every group
-        //     size and bit width restored a unit-spaced negative grid with max
-        //     |diff| 1.0, the CPU stream with 0. AffineQuantizeSignedGroupTests.
-        //     The fix is in a kernel header, so the fork changes the generated
-        //     copies under Source/Cmlx/mlx-generated as well as the submodule
-        //     pointer (.claude/distribution.md says why both).
-        //
-        //   - ml-explore/mlx#4903 (fixes mlx#4832; merged on mlx main as
-        //     190cb65 after core v0.32.4, in no release yet) — since core
-        //     v0.32.3 the JIT source for the NAX attention kernel with head
-        //     dimension 256 or 512 passes one template argument more than
-        //     attention_nax_dsplit declares, so building it fails and the
-        //     process ends ("Unable to build metal library from source").
-        //     Reached on the M5 GPU by causal attention over 1,024 or more
-        //     query rows when the input is not float32 or TF32 is on, which is
-        //     how Gemma 4 prefills. Reproduced here against upstream 0.33.0.
-        //     SDPASplitDKernelJITTests. The fix is in host C++
-        //     (jit_kernels.cpp), compiled from the submodule, so the pointer
-        //     alone carries it. The carried commit makes the same change as
-        //     the merged one.
-        //
-        // The other four fixes the previous base (0.32.3, core v0.32.2) carried
-        // are in core v0.32.4, each checked by ancestry: #3922 and #4009 (the
-        // sorted-RHS affine NAX kernel: rows past 32768 left unwritten, and the
-        // K tail when K is not a multiple of 64), #4660 (the pad-for-conv paths
-        // freed their zero scalar before the GPU read it) and #4431
-        // (sdpa_vector_2pass_1_gqa read batch 0's keys for every batch
-        // element). Their tests stay as regression guards:
-        // QuantizedMatmulParityTests, ConvChannelPaddingRaceTests and
-        // SDPAVectorGQABatchParityTests. So do the guards for the twelve fixes
-        // that reached the base at core v0.32.2: NAXSplitKGemmParityTests
+        // The guards for the fixes earlier bases carried stay as regression
+        // tests: QuantizedMatmulParityTests (#3497, #3631, #3922, #4009,
+        // #4251), ConvChannelPaddingRaceTests (#4660),
+        // SDPAVectorGQABatchParityTests (#4431), NAXSplitKGemmParityTests
         // (#3810), NAXAttentionAndAddMMParityTests (#3361, and the addmm
-        // property that #3422 must keep), SteelGemmSafeLoadParityTests (#3560),
-        // and QuantizedMatmulParityTests (#3497, #3631, #4251).
+        // property that #3422 must keep) and SteelGemmSafeLoadParityTests
+        // (#3560).
         //
-        // Since 0.32.3 every stream is created through
-        // mlx_stream_new_thread_unsafe and the default is resolved from a
-        // task-local with a global fallback, so evaluating from a second OS
-        // thread does not abort (ml-explore/mlx-swift#457, closed upstream).
-        // CrossThreadEvalTripwireTests holds that line.
-        //
-        // The fork carries no API changes; its .gitmodules points the mlx
-        // submodule at the magicnight mirror so the carried commit resolves.
-        // Drop this override and return to the upstream package as soon as an
-        // mlx-swift release vendors a core that contains #4775 and #4903.
-        // Pinned by
-        // revision so it can never drift; CLIForkPinTests, AppForkPinTests and
-        // the CI step that reads the app's resolved graph keep the three roots
-        // in step.
-        .package(
-            url: "https://github.com/magicnight/mlx-swift.git",
-            revision: "93d2883825528ea962ba2c1a3679c978c3e08053"),
-        // Minor-pinned: a minor bump of mlx-swift-lm raises its mlx-swift floor,
-        // which the fork's revision pin can satisfy at resolution but not at the
-        // source level. Move both together, never one.
+        // Declared here and in no other root. The CLI and the app get this
+        // requirement through their dependency on this package, the three
+        // lockfiles are held together by scripts/check-lockfile-parity.py, and
+        // CLIMLXSwiftPinTests and AppMLXSwiftPinTests fail if a root declares
+        // mlx-swift itself. A fork changes that: it shares the identity
+        // `mlx-swift` with upstream, the root's declaration decides, and every
+        // root has to declare it (.claude/distribution.md).
+        .package(url: "https://github.com/ml-explore/mlx-swift", .upToNextMinor(from: "0.33.1")),
+        // Minor-pinned: a minor bump of mlx-swift-lm raises its mlx-swift floor.
+        // Move both together, never one.
         .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", .upToNextMinor(from: "3.33.0")),
         // 2.26.0 fixed three denial-of-service advisories (GHSA-wqpw-qq6j-p4x2,
         // GHSA-62cf-93wq-244m, GHSA-97r6-mq85-c3rv); 2.28.0 also raises its
