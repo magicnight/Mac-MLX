@@ -117,6 +117,8 @@ struct RequestImageFilesEndpointTests {
         return names
             .filter { $0.hasPrefix("macmlx-http-img-") }
             .map { directory.appendingPathComponent($0) }
+            // Size first: the directory may hold large files from other runs.
+            .filter { (try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) == image.count }
             .filter { (try? Data(contentsOf: $0)) == image }
     }
 

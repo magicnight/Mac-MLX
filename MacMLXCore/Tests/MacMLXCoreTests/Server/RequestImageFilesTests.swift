@@ -52,7 +52,7 @@ struct RequestImageFilesTests {
 
     @Test
     func aHandlerThatThrowsLeavesNoFiles() async throws {
-        let written = OSAllocatedBox<URL?>(nil)
+        let written = LockedBox<URL?>(nil)
         await #expect(throws: HandlerFailure.self) {
             _ = try await HummingbirdServer.withRequestImageFiles { files in
                 written.value = files.write(Data([1]), pathExtension: "png")
@@ -67,8 +67,8 @@ struct RequestImageFilesTests {
     /// before the engine has read them, and go once the body is written.
     @Test
     func filesLastUntilTheResponseBodyIsWritten() async throws {
-        let written = OSAllocatedBox<URL?>(nil)
-        let seenWhileWriting = OSAllocatedBox<Bool?>(nil)
+        let written = LockedBox<URL?>(nil)
+        let seenWhileWriting = LockedBox<Bool?>(nil)
         let response = try await HummingbirdServer.withRequestImageFiles { files in
             let url = files.write(Data([1]), pathExtension: "png")
             written.value = url
@@ -86,7 +86,7 @@ struct RequestImageFilesTests {
 
     @Test
     func aBodyThatFailsToWriteLeavesNoFiles() async throws {
-        let written = OSAllocatedBox<URL?>(nil)
+        let written = LockedBox<URL?>(nil)
         let response = try await HummingbirdServer.withRequestImageFiles { files in
             written.value = files.write(Data([1]), pathExtension: "png")
             return Response(status: .ok, body: ResponseBody { _ in throw HandlerFailure() })
@@ -101,7 +101,7 @@ struct RequestImageFilesTests {
     /// is already gone.
     @Test
     func aResponseDroppedUnwrittenLeavesNoFiles() async throws {
-        let written = OSAllocatedBox<URL?>(nil)
+        let written = LockedBox<URL?>(nil)
         var response: Response? = try await HummingbirdServer.withRequestImageFiles { files in
             written.value = files.write(Data([1]), pathExtension: "png")
             return Response(status: .ok, body: ResponseBody { writer in try await writer.finish(nil) })
@@ -115,10 +115,20 @@ struct RequestImageFilesTests {
 
     @Test
     func theWrappedBodyKeepsItsContentLength() async throws {
-        let response = try await HummingbirdServer.withRequestImageFiles { _ in
-            Response(status: .ok, body: ResponseBody(byteBuffer: ByteBuffer(string: "hello")))
+        let response = try await HummingbirdServer.withRequestImageFiles { files in
+            _ = files.write(Data([1]), pathExtension: "png")
+            return Response(status: .ok, body: ResponseBody(byteBuffer: ByteBuffer(string: "hello")))
         }
         #expect(response.body.contentLength == 5)
+    }
+
+    @Test
+    func aWriteThatFailsReturnsNilAndLeavesNothing() {
+        let files = RequestImageFiles()
+        // No such directory under the temp directory, so the write fails.
+        let missing = "\(UUID().uuidString)/x"
+        #expect(files.write(Data([1]), pathExtension: missing) == nil)
+        #expect(files.isEmpty)
     }
 }
 
@@ -128,7 +138,7 @@ private struct DiscardingWriter: ResponseBodyWriter {
 }
 
 /// A value the handler closure can set and the test can read afterwards.
-private final class OSAllocatedBox<Value: Sendable>: @unchecked Sendable {
+private final class LockedBox<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Value
     init(_ value: Value) { stored = value }

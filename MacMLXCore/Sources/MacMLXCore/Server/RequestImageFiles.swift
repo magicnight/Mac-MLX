@@ -33,11 +33,16 @@ final class RequestImageFiles: Sendable {
         do {
             try bytes.write(to: url)
         } catch {
+            // A write that ran out of space can leave part of the file.
+            try? FileManager.default.removeItem(at: url)
             return nil
         }
         urls.withLock { $0.append(url) }
         return url
     }
+
+    /// Whether no file is owned now.
+    var isEmpty: Bool { urls.withLock { $0.isEmpty } }
 
     /// Removes every file written so far. Safe to call more than once.
     func removeAll() {
@@ -62,11 +67,16 @@ extension HummingbirdServer {
     /// client that went away. If the handler throws, or the response is
     /// dropped without its body being written, the last reference to `files`
     /// goes with it and the files with that.
+    ///
+    /// A request that decoded no image gets its response back untouched.
+    /// Decoding is over by the time the handler returns, so nothing can be
+    /// written later.
     static func withRequestImageFiles(
         _ handle: (RequestImageFiles) async throws -> Response
     ) async rethrows -> Response {
         let files = RequestImageFiles()
         var response = try await handle(files)
+        if files.isEmpty { return response }
         let body = response.body
         response.body = ResponseBody(contentLength: body.contentLength) { writer in
             defer { files.removeAll() }
