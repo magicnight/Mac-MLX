@@ -136,6 +136,15 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   brings yyjson 0.13.0.
 
 ### Fixed
+- **The server removes the temp files it decodes request images into.** Each
+  base64 image sent to `/v1/chat/completions`, `/v1/messages`,
+  `/v1/messages/count_tokens` or `/v1/responses` is written to a temp file
+  for the engine to read, and none was ever deleted. Agent clients resend
+  their whole history every turn, so every image was written again on every
+  request and the temp directory grew for as long as the server ran. The
+  files of a request are now removed when its response has been written, and
+  also when the request is rejected, the engine fails, or the client goes
+  away mid-stream.
 - **Tool schemas reach the chat template with their keys in the order the
   client sent them.** A template that prints a tool with `tojson` (Qwen,
   Command R7B and most others) got the keys sorted:
