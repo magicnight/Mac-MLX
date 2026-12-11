@@ -301,9 +301,15 @@ is signed + notarized.
 `.upToNextMinor(from: "0.33.1")`, and no other root declares it. The floor is
 the first release whose core (v0.32.5) contains `mlx#4775` and `mlx#4903`;
 mlx-swift-lm and mlx-audio-swift both accept 0.33.0, which has neither, so the
-floor is what keeps a resolve off it. `CLIMLXSwiftPinTests`,
-`AppMLXSwiftPinTests` and `AppLockfileParityTests` hold the declaration, its
-absence from the other two roots, and what the three lockfiles resolve.
+floor is what keeps a resolve off it. The floor reaches the CLI and the app
+only because the `MacMLXCore` target links `MLX` and `MLXNN`: when another
+package is the root, SwiftPM drops a dependency that no target in use
+references, and its requirement with it. Probed on 2026-12-11 with a floor no
+release satisfies (0.33.2): the CLI resolved as if Core's line were not there
+until the target listed `MLX`, then failed as it should. `CLIMLXSwiftPinTests`,
+`AppMLXSwiftPinTests` and `AppLockfileParityTests` hold the declaration, the
+target's link, the absence of a declaration from the other two roots, and
+what the three lockfiles resolve.
 
 From 2026-07 to 2026-12 the engine was a fork, `magicnight/mlx-swift`, pinned
 by revision in all three roots, over a mirror of mlx. It carried upstream
@@ -312,9 +318,9 @@ v0.32.2, five from 2026-10-29, two on v0.32.4. Each reached a release in the
 end, checked by `git merge-base --is-ancestor` against the vendored commit, and
 0.33.1 was the first release with all of them. The regression tests written
 for them stay (`MacMLXCore/Package.swift` lists which test pins which fix);
-they are what fails if a later base loses one. Released versions from v0.6.0
-through v0.11.0 resolve the fork and the mirror, so both repositories stay
-where they are.
+they are what fails if a later base loses one. The manifests of every release
+from v0.6.0 through v0.11.0 name the fork, and the fork names the mirror, so
+both repositories stay where they are.
 
 A version range means upstream's fixes arrive with its releases, which is what
 the revision pin cost us: `ml-explore/mlx#3810` (the NAX split-K GEMM reading
@@ -468,8 +474,8 @@ Three roots build shippable artifacts, and each resolves its own graph:
 
 With mlx-swift on upstream, one declaration in `MacMLXCore` is enough and the
 other two roots must not add their own: Core's requirement reaches them
-through their dependency on Core, and a second declaration could only
-disagree with it.
+through their dependency on Core, as long as Core's target links a product of
+mlx-swift (above), and a second declaration could only disagree with it.
 
 A fork changes that. A fork and the `ml-explore/mlx-swift` that `mlx-swift-lm`
 depends on share the SwiftPM identity `mlx-swift`, and when identities collide

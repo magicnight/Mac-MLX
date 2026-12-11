@@ -11,10 +11,17 @@ import Foundation
 /// Until 2026-12 every root pinned a fork (`magicnight/mlx-swift`) by
 /// revision, because a fork and upstream share the SwiftPM identity
 /// `mlx-swift` and the root package's declaration picks the winner. With one
-/// upstream URL there is nothing to pick: Core's requirement reaches the CLI
-/// and the app through their dependency on Core, and a second declaration in
-/// either could only disagree with it. If a fork returns, every root has to
-/// declare it again (`.claude/distribution.md`).
+/// upstream URL there is nothing to pick, and a second declaration in the CLI
+/// or the app could only disagree with Core's.
+///
+/// Core's requirement reaches those two roots only because the `MacMLXCore`
+/// target links a product of mlx-swift: when another package is the root,
+/// SwiftPM drops a dependency that no target of the products in use
+/// references, and its requirement with it. Probed on 2026-12-11 with a floor
+/// no release satisfies (0.33.2): the CLI resolved as if the line were not
+/// there until the target listed `MLX`, and then failed as it should. If a
+/// fork returns, every root has to declare it again
+/// (`.claude/distribution.md`).
 @Suite("mlx-swift is upstream, declared by Core alone")
 struct CLIMLXSwiftPinTests {
 
@@ -55,14 +62,17 @@ struct CLIMLXSwiftPinTests {
         !components(version).lexicographicallyPrecedes(floor)
     }
 
-    /// Every `.package(url: "…")` URL in a manifest whose last path component
-    /// is `mlx-swift`, normalized. A plain scan, not a manifest parse: the
-    /// point is to read what a human reading the file would read.
-    private static func mlxSwiftURLs(in manifest: String) -> [String] {
-        manifest.components(separatedBy: "\"")
-            .filter { $0.contains("://") }
-            .map(normalized)
-            .filter { $0.hasSuffix("/mlx-swift") }
+    /// Every line of a manifest that declares a package named `mlx-swift`,
+    /// whatever the form: an https or ssh URL, with or without `.git`, or a
+    /// local path. A plain scan, not a manifest parse: the point is to read
+    /// what a human reading the file would read.
+    private static func mlxSwiftDeclarations(in manifest: String) -> [String] {
+        manifest.components(separatedBy: "\n").filter { line in
+            let code = line.trimmingCharacters(in: .whitespaces)
+            guard code.hasPrefix(".package(") else { return false }
+            return code.contains("/mlx-swift\"") || code.contains("/mlx-swift.git\"")
+                || code.contains(":mlx-swift\"") || code.contains(":mlx-swift.git\"")
+        }
     }
 
     private struct Lockfile: Decodable {
@@ -88,25 +98,38 @@ struct CLIMLXSwiftPinTests {
     @Test("Core declares upstream mlx-swift with the floor that carries both fixes")
     func coreDeclaresUpstreamWithTheFloor() throws {
         let core = try Self.contents("MacMLXCore/Package.swift")
-        #expect(Self.mlxSwiftURLs(in: core) == [Self.upstream])
-        let declaration = try #require(
-            core.range(of: "ml-explore/mlx-swift"),
-            "MacMLXCore/Package.swift does not declare upstream mlx-swift")
-        let after = core[declaration.upperBound...].prefix(120)
+        let declarations = Self.mlxSwiftDeclarations(in: core)
+        #expect(declarations.count == 1, "MacMLXCore/Package.swift declares mlx-swift \(declarations.count) times")
+        let declaration = try #require(declarations.first)
+        let url = try #require(
+            declaration.components(separatedBy: "\"").first { $0.contains("mlx-swift") })
+        #expect(Self.normalized(url) == Self.upstream, "mlx-swift is declared from \(url)")
         let from = try #require(
-            after.range(of: "from: \""),
+            declaration.range(of: "from: \""),
             "upstream mlx-swift is not declared by a version floor")
-        let version = String(after[from.upperBound...].prefix { $0 != "\"" })
+        let version = String(declaration[from.upperBound...].prefix { $0 != "\"" })
         #expect(
             Self.isAtLeastFloor(version),
             "the mlx-swift floor is \(version); below 0.33.1 a resolve can land on a core without mlx#4775 and mlx#4903")
+    }
+
+    @Test("the MacMLXCore target links mlx-swift, so the floor reaches the other roots")
+    func coreTargetLinksMLXSwift() throws {
+        let core = try Self.contents("MacMLXCore/Package.swift")
+        #expect(
+            core.contains("package: \"mlx-swift\")"),
+            """
+            No target in MacMLXCore/Package.swift lists a product of mlx-swift. \
+            With the CLI or the app as root SwiftPM then drops Core's \
+            declaration, and the 0.33.1 floor with it.
+            """)
     }
 
     @Test("the CLI does not declare mlx-swift itself")
     func cliDoesNotDeclareMLXSwift() throws {
         let cli = try Self.contents("macmlx-cli/Package.swift")
         #expect(
-            Self.mlxSwiftURLs(in: cli).isEmpty,
+            Self.mlxSwiftDeclarations(in: cli).isEmpty,
             "macmlx-cli/Package.swift declares mlx-swift; Core's declaration is the only one, so the roots cannot disagree")
     }
 

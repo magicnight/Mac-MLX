@@ -8,7 +8,7 @@ import MLX
 /// upstream fixes until mlx-swift 0.33.1 had them all
 /// (`.claude/distribution.md`). Two kinds of guard live here.
 ///
-/// Regression guards for fixes now in the vendored core (v0.32.2), kept so a
+/// Regression guards for fixes in the vendored core since v0.32.2, kept so a
 /// base that lost them would be caught:
 /// - `ml-explore/mlx#3497` — `qvm` mishandles a stride-0 batch dimension, the
 ///   shape GQA produces when a quantized KV cache is broadcast across repeat

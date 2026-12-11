@@ -11,7 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 - **The engine is upstream mlx-swift 0.33.1 (core v0.32.5); the fork is
-  retired.** Since 2026-07 every build pinned a fork of mlx-swift that
+  retired.** Since 2026-07 the engine was built on a fork of mlx-swift that
   carried upstream MLX fixes no release had yet. 0.33.1 is the first release
   with the last two, `mlx#4775` (affine quantize range for an all-negative
   group, reached through `kv_bits`) and `mlx#4903` (the NAX attention kernel

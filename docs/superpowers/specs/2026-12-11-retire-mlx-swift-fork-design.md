@@ -12,7 +12,7 @@ Keeping it costs a rebuild per upstream release, a mirror of mlx, per-root decla
 
 ## Approaches considered
 
-**A. Upstream by version, floor 0.33.1, declared in MacMLXCore only.** (Picked.) MacMLXCore declares `ml-explore/mlx-swift` with `.upToNextMinor(from: "0.33.1")`. The floor matters: mlx-swift-lm 3.33.0 and the audio fork both accept 0.33.0, which lacks the two fixes. macmlx-cli and the app drop their own declarations. They existed only because a fork and upstream share the identity `mlx-swift` and the root decides the winner; with one upstream URL there is no collision, and Core's floor reaches both roots through their dependency on Core. The committed lockfiles, `check-lockfile-parity.py` and `-onlyUsePackageVersionsFromResolvedFile` keep the exact version identical across the three roots, as they do for every other dependency.
+**A. Upstream by version, floor 0.33.1, declared in MacMLXCore only.** (Picked.) MacMLXCore declares `ml-explore/mlx-swift` with `.upToNextMinor(from: "0.33.1")`. The floor matters: mlx-swift-lm 3.33.0 and the audio fork both accept 0.33.0, which lacks the two fixes. macmlx-cli and the app drop their own declarations. They existed only because a fork and upstream share the identity `mlx-swift` and the root decides the winner; with one upstream URL there is no collision, and Core's floor reaches both roots through their dependency on Core. Revision (2026-12-11, independent review): it reaches them only if the `MacMLXCore` target links a product of mlx-swift. With another package as root, SwiftPM drops a dependency no target in use references; a probe with an unsatisfiable floor (0.33.2) resolved the CLI anyway until the target listed `MLX`. The target now lists `MLX` and `MLXNN`, which the sources import directly, and a test holds that. The committed lockfiles, `check-lockfile-parity.py` and `-onlyUsePackageVersionsFromResolvedFile` keep the exact version identical across the three roots, as they do for every other dependency.
 
 **B. Upstream pinned by revision or `exact:` in all three roots.** Keeps today's shape with a different URL. It protects against nothing the lockfiles do not already cover, and it keeps the three-declaration upkeep that produced the app-ships-upstream bug in the first place.
 
@@ -30,7 +30,7 @@ Keeping it costs a rebuild per upstream release, a mirror of mlx, per-root decla
 
 ## What 0.33.1 brings besides core v0.32.5
 
-Eleven commits since 0.33.0. Three need a look during the move: `#517` adds a `JACCL` package trait (whether it is on by default, and what it adds to the build), `#534` creates bfloat16 scalars without an `astype` node, and `#535` counts in-place updates of an `MLXArray`. The parity suites and the gated real-checkpoint suites are the check; anything that moves an output is reported before it is accepted.
+Eleven commits since 0.33.0. Three need a look during the move: `#517` adds a `JACCL` package trait (looked at: on by default, so the build is what 0.33.0's was; opting out of the Thunderbolt RDMA backend is a separate decision), `#534` creates bfloat16 scalars without an `astype` node, and `#535` counts in-place updates of an `MLXArray`. The parity suites and the gated real-checkpoint suites are the check; anything that moves an output is reported before it is accepted.
 
 ## Verification
 

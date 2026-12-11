@@ -30,13 +30,18 @@ let package = Package(
         // (#3560).
         //
         // Declared here and in no other root. The CLI and the app get this
-        // requirement through their dependency on this package, the three
-        // lockfiles are held together by scripts/check-lockfile-parity.py, and
-        // CLIMLXSwiftPinTests and AppMLXSwiftPinTests fail if a root declares
-        // mlx-swift itself. A fork changes that: it shares the identity
+        // requirement through their dependency on this package, and only
+        // because the MacMLXCore target below links MLX and MLXNN: with
+        // another package as the root, SwiftPM drops a dependency no target in
+        // use references, and its floor with it (probed with a floor no
+        // release satisfies; the CLI resolved until the target listed MLX).
+        // The three lockfiles are held together by
+        // scripts/check-lockfile-parity.py, and CLIMLXSwiftPinTests and
+        // AppMLXSwiftPinTests fail if the target stops linking mlx-swift or a
+        // root declares it itself. A fork changes that: it shares the identity
         // `mlx-swift` with upstream, the root's declaration decides, and every
         // root has to declare it (.claude/distribution.md).
-        .package(url: "https://github.com/ml-explore/mlx-swift", .upToNextMinor(from: "0.33.1")),
+        .package(url: "https://github.com/ml-explore/mlx-swift.git", .upToNextMinor(from: "0.33.1")),
         // Minor-pinned: a minor bump of mlx-swift-lm raises its mlx-swift floor.
         // Move both together, never one.
         .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", .upToNextMinor(from: "3.33.0")),
@@ -113,8 +118,8 @@ let package = Package(
         // Audio (v0.9 W1a): MIT, Swift-native STT and TTS on top of MLX.
         // Upstream moved from Blaizzy/mlx-audio-swift to
         // Neywa-Labs/mlx-audio-swift. v0.2.1 depends on mlx-swift
-        // (`.upToNextMajor(from: "0.33.0")`; the root's revision pin of the
-        // fork above takes its place), swift-transformers, swift-huggingface
+        // (`.upToNextMajor(from: "0.33.0")`; the 0.33.1 floor above is the
+        // tighter one), swift-transformers, swift-huggingface
         // 1.x and facebook/zstd, the one package it adds to this graph, and
         // no longer on mlx-swift-lm. It declares
         // swift-tools-version 6.3 while this manifest is 6.0; that is legal,
@@ -180,6 +185,11 @@ let package = Package(
             name: "MacMLXCore",
             dependencies: [
                 "CIOReport",
+                // Imported directly throughout the sources, and what carries
+                // the mlx-swift floor to the CLI and the app (see the
+                // declaration above).
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "MLXNN", package: "mlx-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXVLM", package: "mlx-swift-lm"),
                 .product(name: "MLXEmbedders", package: "mlx-swift-lm"),
