@@ -44,7 +44,7 @@ enum ResponsesInputTranslator {
     /// The most images one message may carry — the chat path's cap.
     static let maxImagesPerMessage = 4
 
-    static func translate(_ request: ResponsesRequest) throws -> Translation {
+    static func translate(_ request: ResponsesRequest, imageFiles: RequestImageFiles) throws -> Translation {
         guard let model = request.model, !model.isEmpty else {
             throw TranslationError(message: "`model` is required.")
         }
@@ -77,7 +77,7 @@ enum ResponsesInputTranslator {
         case .string(let text):
             conversation.append(ChatMessage(role: .user, content: text))
         case .array(let items):
-            conversation.append(contentsOf: try messages(fromItems: items, toolNames: toolNames))
+            conversation.append(contentsOf: try messages(fromItems: items, toolNames: toolNames, imageFiles: imageFiles))
         default:
             throw TranslationError(message: "`input` must be a string or an array of input items.")
         }
@@ -239,7 +239,8 @@ enum ResponsesInputTranslator {
 
     private static func messages(
         fromItems items: [JSONValue],
-        toolNames: ResponsesToolNameMap
+        toolNames: ResponsesToolNameMap,
+        imageFiles: RequestImageFiles
     ) throws -> [ChatMessage] {
         var out: [ChatMessage] = []
         // The text of the `reasoning` items since the last other item, waiting
@@ -254,7 +255,7 @@ enum ResponsesInputTranslator {
             let type = string(fields["type"]) ?? (fields["role"] != nil ? "message" : nil)
             switch type {
             case "message":
-                let message = try message(fields.dictionary)
+                let message = try message(fields.dictionary, imageFiles: imageFiles)
                 out.append(message.role == .assistant ? adding(pendingReasoning, to: message) : message)
                 pendingReasoning.removeAll()
             case "function_call":
@@ -285,7 +286,9 @@ enum ResponsesInputTranslator {
     /// (both become `.system`, placed by `MidConversationSystemFolding`). An
     /// image on a system turn is never decoded: the system prompt is text, so
     /// each one becomes the placeholder in place, whatever its URL holds.
-    private static func message(_ fields: [String: JSONValue]) throws -> ChatMessage {
+    private static func message(
+        _ fields: [String: JSONValue], imageFiles: RequestImageFiles
+    ) throws -> ChatMessage {
         let role: MessageRole
         switch string(fields["role"]) {
         case "user": role = .user
@@ -316,7 +319,7 @@ enum ResponsesInputTranslator {
                 case "input_image" where role == .system:
                     texts.append(MidConversationSystemFolding.omittedImage)
                 case "input_image":
-                    images.append(try image(partFields.dictionary))
+                    images.append(try image(partFields.dictionary, imageFiles: imageFiles))
                 case .some(let other):
                     throw TranslationError(message: "Content part type '\(other)' is not supported.")
                 case .none:
@@ -334,7 +337,9 @@ enum ResponsesInputTranslator {
 
     /// An `input_image` part. Only an inline base64 data URL can be served:
     /// macMLX fetches no URLs and stores no files.
-    private static func image(_ fields: [String: JSONValue]) throws -> ImageAttachment {
+    private static func image(
+        _ fields: [String: JSONValue], imageFiles: RequestImageFiles
+    ) throws -> ImageAttachment {
         if fields["file_id"].map({ $0 != .null }) == true {
             throw TranslationError(
                 message: "`input_image.file_id` is not supported: send the image as a base64 data URL in `image_url`.")
@@ -346,7 +351,7 @@ enum ResponsesInputTranslator {
             throw TranslationError(
                 message: "Only base64 data URLs are supported for `input_image.image_url`; macMLX fetches no URLs.")
         }
-        guard let attachment = MultimodalContent.decodeDataURL(url) else {
+        guard let attachment = MultimodalContent.decodeDataURL(url, into: imageFiles) else {
             throw TranslationError(
                 message: "The `input_image` data URL could not be decoded: expected a base64 JPEG, PNG, "
                     + "WebP, GIF, HEIC or BMP image of at most 10 MB.")

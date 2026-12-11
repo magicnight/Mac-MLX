@@ -26,7 +26,8 @@ extension HummingbirdServer {
     /// with the same replayed session.
     func handleAnthropicCountTokens(
         request: Request,
-        context: BasicRequestContext
+        context: BasicRequestContext,
+        imageFiles: RequestImageFiles
     ) async throws -> Response {
         let buffer: ByteBuffer
         do {
@@ -40,7 +41,8 @@ extension HummingbirdServer {
         }
         let genRequest: GenerateRequest
         do {
-            (genRequest, _) = try await anthropicGenerateRequest(from: data, requiresMaxTokens: false)
+            (genRequest, _) = try await anthropicGenerateRequest(
+                from: data, requiresMaxTokens: false, imageFiles: imageFiles)
         } catch let error as AnthropicRequestError {
             return anthropicErrorResponse(status: .badRequest, message: error.message, type: "invalid_request_error")
         }

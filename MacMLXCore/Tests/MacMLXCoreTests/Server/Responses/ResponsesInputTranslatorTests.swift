@@ -22,7 +22,7 @@ struct ResponsesInputTranslatorTests {
     }
 
     private func translate(_ body: [String: Any]) throws -> ResponsesInputTranslator.Translation {
-        try ResponsesInputTranslator.translate(request(body))
+        try ResponsesInputTranslator.translate(request(body), imageFiles: RequestImageFiles())
     }
 
     /// The 400 message a request is rejected with, or nil when it is accepted.
