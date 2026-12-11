@@ -125,8 +125,8 @@ jobs:
       #
       # A stale lockfile does not break the build (SwiftPM re-resolves), but it
       # leaves a checked-in file naming an engine revision nobody runs. That is
-      # the same quiet mismatch that let the CLI ship against upstream mlx-swift
-      # while the app used the controlled fork.
+      # the same quiet mismatch that once let the CLI ship a different
+      # mlx-swift from the app's.
       - name: Lockfiles are up to date
         run: |
           if ! git diff --exit-code -- MacMLXCore/Package.resolved macmlx-cli/Package.resolved; then
@@ -251,16 +251,17 @@ jobs:
               exit 1
             }
 
-      # The app resolved upstream mlx-swift for months while MacMLXCore's own
-      # tests resolved the fork, so every cherry-pick was verified in a graph
-      # the shipped app did not use; and until #149 the app's lockfile was
+      # While mlx-swift was a fork, the app resolved upstream for months as
+      # MacMLXCore's own tests resolved the fork, so every cherry-pick was
+      # verified in a graph the shipped app did not use; and until #149 the
+      # app's lockfile was
       # gitignored, so a release archive took the newest release each manifest
       # allowed on the day (v0.9.0 shipped swift-jinja 2.4.2 after every
       # chat-template test ran on 2.3.6). The lockfile is committed now: it must come through the
-      # build unchanged and pin every package MacMLXCore pins the same way,
-      # which also proves the resolution honoured the fork declaration that
-      # `AppForkPinTests` guards (Core's lockfile names the fork at the
-      # revision Core pins, and the spm job keeps that lockfile fresh).
+      # build unchanged and pin every package MacMLXCore pins the same way.
+      # That is also what holds the app to Core's mlx-swift: the project
+      # declares none of its own (`AppMLXSwiftPinTests`), and the spm job
+      # keeps Core's lockfile fresh.
       - name: The app ships the graph the tests ran on
         run: |
           RESOLVED=macMLX/macMLX.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved

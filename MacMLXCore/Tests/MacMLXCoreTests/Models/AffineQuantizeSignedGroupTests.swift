@@ -12,7 +12,8 @@ import MLX
 /// a reconstruction error of up to half that scale where the true range would
 /// have been exact. The CPU implementation always started at `-inf`, so the
 /// two streams disagreed. It is built by the JIT from the stringified
-/// `mlx-generated/quantized.cpp`, which is where the fork patches it.
+/// `mlx-generated/quantized.cpp`, which is where the fork patched it until
+/// mlx-swift 0.33.1 (core v0.32.5) shipped the fix.
 ///
 /// macMLX reaches it whenever a request sets `kv_bits`: `QuantizedKVCache`
 /// quantizes keys and values on the GPU as they are written, one group per

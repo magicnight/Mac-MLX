@@ -18,7 +18,7 @@ struct AppLockfileParityTests {
 
     private static let appLockfile = "macMLX/macMLX.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
     private static let coreLockfile = "MacMLXCore/Package.resolved"
-    private static let forkURL = "https://github.com/magicnight/mlx-swift.git"
+    private static let upstreamURL = "https://github.com/ml-explore/mlx-swift"
 
     /// Packages only MacMLXCore's tests depend on never reach the app's graph
     /// (SwiftPM ignores a dependency's test-only requirements when another
@@ -84,14 +84,22 @@ struct AppLockfileParityTests {
         }
     }
 
-    @Test("the app lockfile names the controlled mlx-swift fork at the revision Core pins")
-    func appLockfileNamesTheFork() throws {
+    /// The floor Core declares (`CLIMLXSwiftPinTests`): the first mlx-swift
+    /// whose core carries `mlx#4775` and `mlx#4903`.
+    private static let mlxSwiftFloor = [0, 33, 1]
+
+    @Test("the app lockfile names upstream mlx-swift at Core's version, at or above the floor")
+    func appLockfileNamesUpstreamMLXSwift() throws {
         let core = try Self.pins(Self.coreLockfile)
         let app = try Self.pins(Self.appLockfile)
         let corePin = try #require(core["mlx-swift"], "MacMLXCore's lockfile names no mlx-swift")
         let appPin = try #require(app["mlx-swift"], "the app lockfile names no mlx-swift")
-        #expect(Self.normalized(corePin.location) == Self.normalized(Self.forkURL), "MacMLXCore resolved \(corePin.location), not the fork")
-        #expect(Self.normalized(appPin.location) == Self.normalized(Self.forkURL), "the app resolved \(appPin.location), not the fork")
-        #expect(appPin.state.revision == corePin.state.revision, "the app pins the fork at \(appPin.state.revision ?? ""), MacMLXCore at \(corePin.state.revision ?? "")")
+        #expect(Self.normalized(corePin.location) == Self.normalized(Self.upstreamURL), "MacMLXCore resolved \(corePin.location), not upstream")
+        #expect(Self.normalized(appPin.location) == Self.normalized(Self.upstreamURL), "the app resolved \(appPin.location), not upstream")
+        let version = try #require(appPin.state.version, "the app pins mlx-swift by revision alone")
+        #expect(
+            !version.split(separator: ".").map { Int($0) ?? 0 }.lexicographicallyPrecedes(Self.mlxSwiftFloor),
+            "the app pins mlx-swift \(version), below the floor")
+        #expect(appPin.state.revision == corePin.state.revision, "the app pins mlx-swift at \(appPin.state.revision ?? ""), MacMLXCore at \(corePin.state.revision ?? "")")
     }
 }

@@ -25,7 +25,6 @@ difference, 2 when a lockfile cannot be read or the reference pins nothing.
 import json
 import sys
 
-FORK = "https://github.com/magicnight/mlx-swift.git"
 CORE_TEST_ONLY = frozenset()
 
 
@@ -78,10 +77,7 @@ def main(argv):
             continue
         actual_location, actual_version, actual_revision = actual
         if normalized(actual_location) != normalized(location):
-            hint = ""
-            if identity == "mlx-swift" and normalized(actual_location) != normalized(FORK):
-                hint = " (the controlled fork's cherry-picks would not ship)"
-            failures.append(f"{identity}: {lockfile} resolved {actual_location}, {reference} {location}{hint}")
+            failures.append(f"{identity}: {lockfile} resolved {actual_location}, {reference} {location}")
         if actual_revision != revision or actual_version != version:
             failures.append(
                 f"{identity}: {lockfile} pins {actual_version or ''} {actual_revision or ''}, "
@@ -93,9 +89,9 @@ def main(argv):
         print(f"{prefix}{lockfile} differs from {reference} in {len(failures)} place(s); the artifact built from it would ship a graph the tests never ran on.")
         return 1
     extra = sorted(set(checked) - set(expected))
-    fork = checked.get("mlx-swift")
-    fork_note = f" (mlx-swift at {fork[0]} {(fork[2] or '')[:7]})" if fork else ""
-    print(f"{lockfile}: every one of the {len(expected)} packages {reference} pins is pinned the same way{fork_note}"
+    engine = checked.get("mlx-swift")
+    engine_note = f" (mlx-swift at {engine[0]} {engine[1] or (engine[2] or '')[:7]})" if engine else ""
+    print(f"{lockfile}: every one of the {len(expected)} packages {reference} pins is pinned the same way{engine_note}"
           + (f"; this root alone pins {', '.join(extra)}" if extra else ""))
     return 0
 

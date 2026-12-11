@@ -10,6 +10,17 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- **The engine is upstream mlx-swift 0.33.1 (core v0.32.5); the fork is
+  retired.** Since 2026-07 the engine was built on a fork of mlx-swift that
+  carried upstream MLX fixes no release had yet. 0.33.1 is the first release
+  with the last two, `mlx#4775` (affine quantize range for an all-negative
+  group, reached through `kv_bits`) and `mlx#4903` (the NAX attention kernel
+  at head dimension 256 and 512, which Gemma 4's prefill reaches on M5), so
+  MacMLXCore now declares `ml-explore/mlx-swift` from 0.33.1 and the CLI and
+  the app take it from there. The regression tests for every carried fix
+  stay. The move also brings the eighteen Metal fixes of core v0.32.5 that
+  the fork did not carry, among them `layer_norm`, `addmm` precision, GPU
+  sort offsets and conv2d out-of-bounds reads.
 - **A request with `kv_bits` uses the prompt cache.** It used to skip it
   entirely, so an agent that sent `kv_bits` prefilled its whole history on
   every turn. Now it reuses what earlier turns stored, plain or `kv_bits`,

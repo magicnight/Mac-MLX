@@ -64,7 +64,7 @@ struct SteelGemmSafeLoadParityTests {
             bf16 matmul diverged from its float32 reference at a ragged shape \
             (M=\(m), N=\(n), K=\(k)): max |diff| \(difference). If this fails, \
             ml-explore/mlx#3560 — the off_x/off_y mix-up in the steel GEMM \
-            safe load — reaches us and should be carried onto the fork.
+            safe load — reaches us again (.claude/distribution.md, carrying a fix).
             """)
         #expect(
             MLX.all(MLX.isFinite(underTest)).item(Bool.self),

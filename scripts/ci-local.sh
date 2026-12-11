@@ -250,9 +250,8 @@ job_app() {
     # committed, must come through the build unchanged, and must pin every
     # package MacMLXCore pins the same way (#149): the same checks as ci.yml,
     # its messages without the `::error::` prefix. Parity with Core's lockfile
-    # also proves the resolution honoured the mlx-swift fork declaration, the
-    # check this step used to make on its own: Core's lockfile names the fork
-    # at the revision Core pins, and the spm job keeps it fresh.
+    # is also what holds the app to Core's mlx-swift: the project declares
+    # none of its own, and the spm job keeps Core's lockfile fresh.
     echo "### app lockfile"
     local resolved=macMLX/macMLX.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
     if ! git ls-files --error-unmatch "$resolved" >/dev/null 2>&1; then
@@ -313,7 +312,7 @@ PY
         fi
         # The parity script's verdict on this root's lockfile (the CLI's in the
         # spm job, the app's in the app job): every package Core pins, pinned
-        # the same way, which for the app also means the fork at Core's revision.
+        # the same way, mlx-swift included.
         grep -o '[^ ]*Package.resolved: every one of the [0-9]* packages [^;]*' "$log" | head -1
     } 2>/dev/null | paste -sd ';' - | sed 's/;/; /g'
 }

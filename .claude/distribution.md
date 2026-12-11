@@ -295,45 +295,63 @@ state on macOS 14+), which we don't have until issue #19 lands. Users
 who want GUI distribution via Homebrew can revisit this once the DMG
 is signed + notarized.
 
-## Before every release: scan upstream mlx for fixes we don't carry
+## mlx-swift: upstream, with a floor
 
-`MacMLXCore/Package.swift` pins a **fork** of mlx-swift by revision. That buys
-reproducibility and costs us what a version range gives for free: upstream's
-correctness fixes stop arriving. Nothing warns us — build green, tests green,
-and the shipped binary quietly runs unpatched kernels.
+`MacMLXCore/Package.swift` declares `ml-explore/mlx-swift` with
+`.upToNextMinor(from: "0.33.1")`, and no other root declares it. The floor is
+the first release whose core (v0.32.5) contains `mlx#4775` and `mlx#4903`;
+mlx-swift-lm and mlx-audio-swift both accept 0.33.0, which has neither, so the
+floor is what keeps a resolve off it. The floor reaches the CLI and the app
+only because the `MacMLXCore` target links `MLX` and `MLXNN`: when another
+package is the root, SwiftPM drops a dependency that no target in use
+references, and its requirement with it. Probed on 2026-12-11 with a floor no
+release satisfies (0.33.2): the CLI resolved as if Core's line were not there
+until the target listed `MLX`, then failed as it should. `CLIMLXSwiftPinTests`,
+`AppMLXSwiftPinTests` and `AppLockfileParityTests` hold the declaration, the
+target's link, the absence of a declaration from the other two roots, and
+what the three lockfiles resolve.
 
-This is not hypothetical. `ml-explore/mlx#3810` (NAX split-K GEMM reading bf16
-inputs as float — silent garbage, no crash, no NaN guard) sat in mlx v0.32.0
-for a month while our DMG shipped without it. It surfaced only because a
-stranger mentioned it in passing on an unrelated issue thread.
+From 2026-07 to 2026-12 the engine was a fork, `magicnight/mlx-swift`, pinned
+by revision in all three roots, over a mirror of mlx. It carried upstream
+fixes that no mlx-swift release had yet: thirteen on core v0.31.1, two on
+v0.32.2, five from 2026-10-29, two on v0.32.4. Each reached a release in the
+end, checked by `git merge-base --is-ancestor` against the vendored commit, and
+0.33.1 was the first release with all of them. The regression tests written
+for them stay (`MacMLXCore/Package.swift` lists which test pins which fix);
+they are what fails if a later base loses one. The manifests of every release
+from v0.6.0 through v0.11.0 name the fork, and the fork names the mirror, so
+both repositories stay where they are.
 
-So, as a release step:
+A version range means upstream's fixes arrive with its releases, which is what
+the revision pin cost us: `ml-explore/mlx#3810` (the NAX split-K GEMM reading
+bf16 inputs as float: wrong numbers, no crash, no NaN) sat in mlx v0.32.0 for
+a month while our DMG shipped without it. It does not mean a fix on mlx main
+reaches us before a release does.
 
-```bash
-./scripts/scan-upstream-mlx-fixes.sh
-```
+### When a fix has to be carried again
 
-It resolves the fork point of our vendored mlx, then lists upstream commits
-since then that touch `mlx/backend/metal` and read like fixes, minus the ones
-the fork already carries. It decides nothing — it hands a human a candidate
-list.
-
-For each candidate, the questions that matter:
+A fix that can produce wrong numbers on a path we use, and that no mlx-swift
+release has, is the case for a fork. The questions that decide it:
 
 - **Can it reach us at all?** Some fixes are CUDA-only.
 - **Is it JIT-only?** mlx-swift builds with `MLX_METAL_JIT=ON`, so a JIT-only
-  fix reaches us even when the AOT-compiled Python wheel is unaffected — this
-  is exactly how #3810 hid.
+  fix reaches us even when the AOT-compiled Python wheel is unaffected. This
+  is how #3810 hid.
 - **What dtype/shape/hardware window triggers it?** Narrow windows still
   matter when the failure is silent; wrong numbers are worse than a crash,
-  because they read as a bad model rather than a bug.
+  because they read as a bad model and not as a bug.
 
-Anything that can produce wrong numbers gets a cherry-pick onto the fork
-before release, plus a regression test that fails if a later bump drops it
-(see `NAXSplitKGemmParityTests` for the shape of one).
-
-When mlx-swift finally vendors mlx-core ≥ 0.32 and the fork dies, delete this
-section and the script with it.
+Then: branch the mlx mirror from the core tag the current mlx-swift release
+vendors and cherry-pick the fix; branch `magicnight/mlx-swift` from that
+release's tag, point `.gitmodules` and the submodule at the mirror's branch,
+and regenerate the kernel copies if the fix touches one (next section); write
+a regression test that fails on the unpatched base (`NAXSplitKGemmParityTests`
+for the shape of one); declare the fork by revision in **all three roots** and
+put back a test per root that holds the declaration (the section on roots
+below says why, and `git show f3a4b34:macmlx-cli/Tests/macmlxTests/CLIForkPinTests.swift`
+is the last version of one). The script that listed upstream Metal fixes a
+fork did not carry went with the fork; `git show
+f3a4b34:scripts/scan-upstream-mlx-fixes.sh` has it.
 
 ### Carrying a fix: bumping the submodule is not always enough
 
@@ -365,7 +383,7 @@ Verify by diffing the embedded region against its source: they match verbatim
 apart from a short auto-generated header, so a content difference means the
 regeneration is wrong.
 
-A patched kernel has **three** copies in the fork, and an audit that finds only
+A patched kernel has **three** copies in a fork, and an audit that finds only
 one of them will reach the wrong conclusion:
 
 | copy | compiled? |
@@ -384,57 +402,12 @@ the set compiled ahead of time. `steel_attention_nax.metal` is not in it, and
 nothing under `mlx-generated/metal/` includes the NAX header — that kernel is
 built at runtime from `metal::steel_attention_nax()`, i.e. from the `.cpp`.
 
-### Moving off v0.31.1 is not a version bump
+### What moving the engine's base has cost before
 
-The fork's exit condition — "drop the override once mlx-swift vendors core >=
-0.32" — reads like a one-line change. It is not. This section was rewritten on
-2026-10-02, when mlx-swift 0.32.3 (vendoring core v0.32.2) made the move
-possible and we did it. What follows is what the move actually required, which
-differs from what the previous version of this section predicted. Keep both
+Leaving core v0.31.1 for mlx-swift 0.32.3 (2026-10-02) read like a one-line
+change and was not. What follows is what that move required, which differed
+from what the previous version of this section had predicted. Keep both
 lessons: the facts, and the fact that a landmine table rots.
-
-**What the fork was for, and why it shrank to two patches (five from 2026-10-29, two again since 2026-11-21).** Twelve of the
-thirteen cherry-picks the fork carried on top of v0.31.1 are in core v0.32.2 —
-every one verified by `git merge-base --is-ancestor` against `1f8e74e3`, and
-the three that live in kernel headers (`mlx#3631`, `mlx#3497`, `mlx#3361`) also
-checked line by line in upstream's shipped `mlx-generated/` copies. Only
-`mlx#3922` (sorted gather_qmm row overflow past 32K) landed later, in v0.32.3,
-and the 2026-10-02 scan added `mlx#4009` (sorted gather_qmm on ragged K —
-92–97% of output elements wrong at group size 32 when the quantized dimension is
-not a multiple of 64; also only in v0.32.3). The fork now carries exactly those
-two, both applied as cherry-picks onto a `v0.32.2-macmlx` branch of our mlx
-mirror, with the generated copies regenerated by upstream's own
-`tools/update-mlx.sh` rather than patched by hand.
-
-On 2026-10-29 the release scan added three more, so the fork now carries
-exactly five: `mlx#4660` (the pad-for-conv paths freed their `zero` scalar
-before the GPU read it; host C++, in core v0.32.4), `mlx#4431`
-(`sdpa_vector_2pass_1_gqa` read batch 0's keys and values for every batch
-element; a kernel header compiled ahead of time through
-`scaled_dot_product_attention.metal`, in v0.32.3) and `mlx#4775` (affine
-quantize started its maximum at 0, so an all-negative group got the range
-`[min, 0]`; JIT-compiled from `quantized.cpp`, in no tagged release yet).
-`ConvChannelPaddingRaceTests`, `SDPAVectorGQABatchParityTests` and
-`AffineQuantizeSignedGroupTests` pin them. The generated copies were
-produced with the generators `update-mlx.sh` drives, run directly because
-its cmake step could not fetch metal-cpp; only `quantized.cpp`,
-`metal/quantized.h` and `metal/sdpa_vector.h` changed. Since `#4775` is on
-mlx main only, the fork outlives any mlx-swift release that vendors core
-v0.32.4.
-
-On 2026-11-21 the fork was rebuilt on mlx-swift 0.33.0 (core v0.32.4) as
-branch `0.33.0-macmlx`, over a `v0.32.4-macmlx` branch of the mlx mirror. Four
-of the five are in that core, so it carries two: `mlx#4775` as before, and the
-fix for `mlx#4832` (upstream PR `#4903`, picked while it was open and merged
-on 2026-11-22 as `190cb65`, after core v0.32.4; the merged change is the same
-as the carried one). Since
-core v0.32.3 the JIT source for the NAX attention kernel at head dimension 256
-or 512 passes one template argument more than `attention_nax_dsplit` declares,
-and the failed build ends the process; the gated Gemma 4 image suite hit it on
-the first run against upstream 0.33.0. That fix is in `jit_kernels.cpp`, host
-C++ compiled from the submodule, so it needed no generated copies.
-`SDPASplitDKernelJITTests` pins it. Like `#4775`, it leaves the fork once an
-mlx-swift release vendors a core that contains it.
 
 **The cross-thread abort is gone, by construction.** `ml-explore/mlx#3348` made
 `default_stream()` thread-local in core v0.31.2, and mlx-swift 0.31.x's
@@ -467,7 +440,7 @@ parameter), which is why the whole PR was excluded in August. The other half
 removed a trailing underscore from two kernel-name strings in
 `quantized.cpp` — `"gather_qmm_t_nax_"` where the instantiated kernel is
 `affine_gather_qmm_t_nax` — a JIT-only failure, and we are JIT-only. It had
-been live in every build since the fork was created. Excluding a PR by its
+been live in every build since the fork was created in 2026-07. Excluding a PR by its
 title is how that happens; read the diff.
 
 **The landmines that are real.**
@@ -478,7 +451,7 @@ title is how that happens; read the diff.
 | mlx-swift-lm 3.32.3 declares a SwiftPM trait `FoundationModelsIntegration`, default on, gating `MLXFoundationModels` — a target that compiles on any Xcode, since its contents sit behind `@available` and `canImport(FoundationModels)` | irrelevant unless a root depends on the `MLXFoundationModels` product. We do not; `MLXLLM`/`MLXVLM`/`MLXEmbedders`/`MLXLMCommon` do not pull it in. Verify by checking the build log for `MLXCXGrammar` if that ever changes |
 | mlx-swift-lm 3.32.3 reworked KV-cache handling, deleted the "infer chains" (`#502`), and changed `LogitProcessor` copy semantics (`#533`) | our `Batching/*` and the ten hand-written model families under `Models/` are the test surface, not the eleven op-level behaviour changes in the 0.32.2 notes (none of which our own code uses) |
 | 0.32.2 crashed on launch below macOS 26.4 (`Logger.isEnabled(type:)`, `mlx-swift#491`) | 0.32.3 replaces it with a C shim over `os_log_type_enabled`, a 10.12-era API, so macOS 14 and 15 are restored. Never pin 0.32.2 |
-| The fork's base must move together with mlx-swift-lm | the root's revision pin overrides mlx-swift-lm's `.upToNextMinor(from: "0.32.3")`, so SwiftPM never forces the move — source compatibility does. Staying on a 0.31.x base means staying on mlx-swift-lm 3.31.4 and everything after it |
+| mlx-swift and mlx-swift-lm move together | a minor bump of mlx-swift-lm raises its mlx-swift floor, and Core declares both `.upToNextMinor`. While the engine was a fork pinned by revision SwiftPM never forced the move, since the root's pin overrode mlx-swift-lm's requirement; source compatibility did, and staying on a 0.31.x base meant staying on mlx-swift-lm 3.31.4 |
 | mlx-swift-lm 3.32.3 changed the default prefill chunking from stride-of-step-size to `.balanced` (`PrefillParameters.Chunking`), and the deprecated `TokenIterator.init(…prefillStepSize:)` forwards into that new default | a silent change to chunk boundaries — and therefore to exact outputs — on every generation path, including `generateTokens`. The move pins `chunking: .remainder` where `GenerateParameters` is built, which restores the legacy stride and reserved tail on the generic `LLMModel` path and every VLM path (checked by reading against 3.31.4). It does not cover Gemma3Text, whose prefill 3.32.3 reworked on its own, and no output-level comparison was possible here. The batched path's prefill is hand-rolled in `ModelBatchInferenceCore` and never reads this setting. Adopting `.balanced` is a measured change of its own, not a dependency bump side effect |
 | mlx-swift-lm 3.32.3 added a complete `compile()` overload matrix to `MLXLMCommon` whose bodies are `@Sendable` (`#589`, `CompileOverloads.swift`) | any module that imports both `MLX` and `MLXLMCommon` and calls bare `compile { … }` with a non-Sendable capture stops compiling, because the call now resolves to the `@Sendable` overload. mlx-audio-swift's `ParakeetModel.swift` had two such calls; the fix is to write `MLX.compile`, which is what they always were. Expect this in any other MLX-side dependency that imports `MLXLMCommon` |
 | macMLX picks the factory by `model_type`: `ModelLibraryManager.knownVLMTypes` go to `VLMModelFactory`, `vlmTypesServedAsText` stay on the text factory on purpose, everything else is text | a key the new revision adds to `VLMTypeRegistry.shared` is sent to the text factory, which fails or drops the images. `ModelLibraryManagerVLMTests/vlmRegistryMirrorMatchesTheResolvedSource` reads the checked-out `Libraries/MLXVLM/VLMModelFactory.swift` from the scratch directory next to the test bundle under `swift test` and fails on any difference; update its `upstreamVLMRegistryKeys` and place each new key in one of the four sets (`knownVLMTypes`, `vlmTypesServedAsText`, the full-path families, `vlmTypesNotServed`). Under xcodebuild there is no such checkout and the test is skipped; the spm job (CI and ci-local) sets `MACMLX_REQUIRE_RESOLVED_SOURCE=1`, which makes a missing checkout fail instead, so that job is the gate |
@@ -491,28 +464,31 @@ day is this move, and the wrapper went with it.
 
 ### Carrying a fix is not shipping it: check what each root resolves
 
-`magicnight/mlx-swift` and the `ml-explore/mlx-swift` that `mlx-swift-lm`
-depends on share the SwiftPM identity `mlx-swift`. When identities collide the
-**root** package's declaration picks the winner, so every root that builds a
-shippable artifact has to declare the fork itself. There are three:
+Three roots build shippable artifacts, and each resolves its own graph:
 
-| artifact | root | declares the fork in |
-|---|---|---|
-| `MacMLXCore` tests | `MacMLXCore/Package.swift` | itself |
-| `macmlx` CLI / Homebrew tarball | `macmlx-cli/Package.swift` | itself |
-| `macMLX.app` / the DMG | `macMLX/macMLX.xcodeproj` | its `packageReferences` |
+| artifact | root |
+|---|---|
+| `MacMLXCore` tests | `MacMLXCore/Package.swift` |
+| `macmlx` CLI / Homebrew tarball | `macmlx-cli/Package.swift` |
+| `macMLX.app` / the DMG | `macMLX/macMLX.xcodeproj` |
 
-Each was found the same way and separately: the CLI in 2026-08, the app in
-2026-08 while reading unrelated `xcodebuild -list` output. In both cases the
-fork was declared in `MacMLXCore` alone, both builds resolved upstream, and
-nothing failed — the artifacts built, ran, and produced plausible output using
-unpatched kernels. `MacMLXCore`'s parity tests could not catch it because they
-are their own root and resolve the fork correctly, which is exactly what made
-the gap invisible: the fixes were verified in a graph the shipped product did
-not use.
+With mlx-swift on upstream, one declaration in `MacMLXCore` is enough and the
+other two roots must not add their own: Core's requirement reaches them
+through their dependency on Core, as long as Core's target links a product of
+mlx-swift (above), and a second declaration could only disagree with it.
 
-The declaration tests (`CLIForkPinTests`, `AppForkPinTests`) guard against the
-declaration being dropped. They do not prove the resolution honored it, and a
+A fork changes that. A fork and the `ml-explore/mlx-swift` that `mlx-swift-lm`
+depends on share the SwiftPM identity `mlx-swift`, and when identities collide
+the **root** package's declaration picks the winner, so every root has to
+declare the fork itself (the project in its `packageReferences`). Each root
+taught this separately in 2026-08: the fork was declared in `MacMLXCore`
+alone, the CLI and the app resolved upstream, and nothing failed. The
+artifacts built, ran, and produced plausible output using unpatched kernels.
+`MacMLXCore`'s parity tests could not catch it because they are their own root
+and resolved the fork correctly, which is what made the gap invisible: the
+fixes were verified in a graph the shipped product did not use.
+
+A declaration, or its absence, is not what ships; the resolved graph is. A
 declaration pins one package while a root resolves a whole graph: the app's
 workspace lockfile was gitignored until 2026-10, so a release archive on a
 fresh runner took the newest release each manifest allowed on the day, and the
@@ -524,10 +500,9 @@ app's at `macMLX/macMLX.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Packa
 does the same inside Xcode, and the app's CI build and `scripts/build.sh`'s
 archive pass `-onlyUsePackageVersionsFromResolvedFile`, so a lockfile the
 manifests have outgrown fails the build instead of being rewritten. Parity
-with `MacMLXCore`'s lockfile subsumes the old check that the app resolved the
-fork: Core's lockfile names the fork at the revision Core pins, and the spm
-job keeps it fresh. When adding a fourth root, add all three: the declaration,
-its test, and the lockfile under the parity check.
+with `MacMLXCore`'s lockfile is what holds the CLI and the app to Core's
+mlx-swift, and the spm job keeps Core's lockfile fresh. When adding a fourth
+root, put its lockfile under the parity check.
 
 #### Moving a dependency
 
