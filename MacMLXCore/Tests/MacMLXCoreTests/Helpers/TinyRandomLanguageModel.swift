@@ -86,6 +86,19 @@ enum TinyRandomLanguageModel: String, CaseIterable {
         return model
     }
 
+    /// A Qwen 3 whose head dimension is `headDim`. KV-cache quantization
+    /// needs a group size of 32, 64 or 128 that divides the head dimension,
+    /// which the shared configurations' 8 does not, so their caches are never
+    /// quantized; this one's are with `headDim` 32.
+    static func qwen3(headDim: Int, seed: UInt64 = 7) throws -> any LanguageModel {
+        try withRandomState(MLXRandom.RandomState(seed: seed)) {
+            let body = common + #", "head_dim": \#(headDim)}"#
+            let model = Qwen3Model(try JSONDecoder().decode(Qwen3Configuration.self, from: Data(body.utf8)))
+            eval(model.parameters().flattened().map { $0.1 })
+            return model
+        }
+    }
+
     /// Keys every configuration shares; the per-architecture fragments above
     /// append to it before the closing brace.
     private static let common = """
