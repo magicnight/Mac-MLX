@@ -478,3 +478,31 @@ public final class EngineCoordinator {
         memoryFitPolicyBox.set(policy)
     }
 }
+
+/// Thread-safe holder for the prompt-cache budget the (synchronous, `@Sendable`)
+/// pool factory reads when minting each engine. `@unchecked Sendable` with an
+/// `NSLock` mirrors the repo's other tiny cross-isolation boxes (e.g.
+/// `HFDownloader.SpeedSampler`): the lock carries the synchronisation, the state
+/// is a small value type, so a plain lock is the right primitive. `nonisolated`
+/// opts the box out of the app target's default `@MainActor` isolation so the
+/// `@Sendable` factory closure can read `current` off the main actor.
+private nonisolated final class PromptCacheConfigBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: PromptCacheConfig
+
+    init(_ value: PromptCacheConfig) {
+        self.value = value
+    }
+
+    var current: PromptCacheConfig {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ new: PromptCacheConfig) {
+        lock.lock()
+        defer { lock.unlock() }
+        value = new
+    }
+}
