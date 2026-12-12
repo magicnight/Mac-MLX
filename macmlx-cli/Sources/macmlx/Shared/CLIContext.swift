@@ -38,12 +38,18 @@ public struct CLIContext: Sendable {
     /// v0.3 only ships the MLX Swift engine; selecting a deferred engine
     /// (SwiftLM / Python mlx-lm) surfaces the same error the GUI shows
     /// — same behaviour in both surfaces so users don't get surprised.
-    public func makeEngine() throws -> any InferenceEngine {
+    ///
+    /// - Parameter allowOversized: `--allow-oversized`. Together with
+    ///   `settings.allowOversizedModels` it decides whether a model whose
+    ///   weights cannot fit the machine loads anyway.
+    public func makeEngine(allowOversized: Bool = false) throws -> any InferenceEngine {
         switch settings.preferredEngine {
         case .mlxSwift:
             // Thread the user's persisted hot/cold KV-cache budgets into the
             // engine's prompt-cache store, matching the GUI surface.
-            return MLXSwiftEngine(promptCache: PromptCacheConfig(from: settings))
+            return MLXSwiftEngine(
+                promptCache: PromptCacheConfig(from: settings),
+                memoryFit: MemoryFitNotice.policy(settings: settings, allowOversizedFlag: allowOversized))
         case .swiftLM:
             throw CLIError(
                 "SwiftLM engine is not available in this build (deferred — see issue #12). Pick MLX Swift in the GUI Settings or remove the override."
