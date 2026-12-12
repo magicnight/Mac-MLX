@@ -21,6 +21,7 @@ struct SettingsView: View {
     @State private var kvCacheHotMB: Int = 512
     @State private var kvCacheColdGB: Int = 20
     @State private var kvCacheColdEnabled: Bool = true
+    @State private var allowOversizedModels: Bool = false
     @State private var maxResidentMemoryGB: Int = 8
     @State private var scanHuggingFaceCache: Bool = false
     @State private var huggingFaceCacheDirectories: [URL] = []
@@ -82,7 +83,12 @@ struct SettingsView: View {
                 Task { await appState.updateSettings { $0.kvCacheColdEnabled = newValue } }
             }
 
-            ModelPoolSection(maxResidentGB: $maxResidentMemoryGB)
+            ModelPoolSection(
+                maxResidentGB: $maxResidentMemoryGB, allowOversizedModels: $allowOversizedModels
+            )
+                .onChange(of: allowOversizedModels) { _, newValue in
+                    Task { await appState.updateSettings { $0.allowOversizedModels = newValue } }
+                }
                 .onChange(of: maxResidentMemoryGB) { _, newValue in
                     Task {
                         await appState.updateSettings { $0.maxResidentMemoryGB = newValue }
@@ -117,6 +123,7 @@ struct SettingsView: View {
             // never receives a partial combination of KV fields.
             appState.coordinator.updatePromptCacheConfig(
                 PromptCacheConfig(from: newSettings))
+            appState.coordinator.updateMemoryFitPolicy(MemoryFitPolicy(from: newSettings))
         }
         .sheet(isPresented: $showOnboarding) {
             OnboardingWindow {
@@ -216,6 +223,7 @@ struct SettingsView: View {
         kvCacheColdGB = s.kvCacheColdGB
         kvCacheColdEnabled = s.kvCacheColdEnabled
         maxResidentMemoryGB = s.maxResidentMemoryGB
+        allowOversizedModels = s.allowOversizedModels
         scanHuggingFaceCache = s.scanHuggingFaceCache
         huggingFaceCacheDirectories = s.huggingFaceCacheDirectories
     }

@@ -261,6 +261,10 @@ public final class AppState {
         // Read the settings actor's live `current` (not the `loaded` snapshot) so a
         // write that raced this bootstrap can't push a stale budget.
         coordinator.updatePromptCacheConfig(PromptCacheConfig(from: await settings.current))
+        coordinator.updateMemoryFitPolicy(MemoryFitPolicy(from: await settings.current))
+        coordinator.confirmTightLoad = { model, weightBytes, physicalBytes in
+            TightLoadAlert.confirm(model: model, weightBytes: weightBytes, physicalBytes: physicalBytes)
+        }
         coordinator.switchTo(loaded.preferredEngine)
         await applyHFEndpoint(loaded.hfEndpoint)
         // Start draining the engine's phase-timeline events for the whole app

@@ -240,7 +240,7 @@ final class ModelLibraryViewModel {
 
     func loadModel(_ model: LocalModel) async {
         loadingModelID = model.id
-        _ = await coordinator.load(model)
+        _ = await coordinator.load(model, interactive: true)
         loadingModelID = nil
     }
 
