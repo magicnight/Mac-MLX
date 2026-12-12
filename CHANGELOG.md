@@ -24,6 +24,21 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   physical memory only; it does not count what generation adds.
 
 ### Changed
+- **swift-jinja moves from 3.2.1 to 3.4.0.** 3.4.0 accepts a block tag's
+  name as a variable name, which Qwen4's chat template needs (it loops with
+  `{% for call in ... %}`; 3.2.1 failed the request with "Expected
+  identifier but found call"). This does not add Qwen4 support, which waits
+  for the model itself in mlx-swift-lm. 3.4.0 also follows Jinja2 in a few
+  more places: a `set` inside a `for` loop no longer carries into the next
+  iteration, integer `//` and `%` round down, and `round` sends ties to the
+  even digit. None of the local templates depends on the old behaviour: ten
+  conversations (plain, system, multi-turn, tools, tool calls and results in
+  history, reasoning in history), each with and without the generation
+  prompt, rendered the same text on both versions through the templates of
+  the ten local checkpoints (Gemma 4 E2B, E4B, 26B and 31B, Qwen 3.5 4B,
+  three Qwen 3.6 27B, Mellum 2, GLM-OCR). A custom template that relied on a
+  `set` leaking out of a loop iteration will render differently, as it would
+  in Python.
 - **The engine is upstream mlx-swift 0.33.1 (core v0.32.5); the fork is
   retired.** Since 2026-07 the engine was built on a fork of mlx-swift that
   carried upstream MLX fixes no release had yet. 0.33.1 is the first release
