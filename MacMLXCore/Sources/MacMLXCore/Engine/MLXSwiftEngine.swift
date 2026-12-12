@@ -312,6 +312,9 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// site is a no-op, so generation is byte-for-byte the pre-W2 path.
     private let siliconObserver: SiliconEngineObserver?
 
+    /// What a model is checked against before it loads.
+    private let memoryFit: MemoryFitPolicy
+
     /// Two-tier prompt cache (hot dict + cold safetensors sidecar). Used
     /// by `runGeneration` to reuse KV state across successive turns on
     /// the same LLM or full-path VLM. Other VLM generations, and requests
@@ -403,11 +406,12 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// The cold tier lives under ``defaultPromptCacheRoot()``.
     public init(
         siliconObserver: SiliconEngineObserver? = nil,
-        promptCache: PromptCacheConfig = PromptCacheConfig()
+        promptCache: PromptCacheConfig = PromptCacheConfig(),
+        memoryFit: MemoryFitPolicy = MemoryFitPolicy()
     ) {
         self.init(
             siliconObserver: siliconObserver, promptCache: promptCache,
-            promptCacheRoot: Self.defaultPromptCacheRoot())
+            promptCacheRoot: Self.defaultPromptCacheRoot(), memoryFit: memoryFit)
     }
 
     /// Where an engine keeps its prompt cache's cold tier unless told
@@ -451,9 +455,11 @@ public actor MLXSwiftEngine: InferenceEngine {
     init(
         siliconObserver: SiliconEngineObserver? = nil,
         promptCache: PromptCacheConfig = PromptCacheConfig(),
-        promptCacheRoot: URL
+        promptCacheRoot: URL,
+        memoryFit: MemoryFitPolicy = MemoryFitPolicy()
     ) {
         self.siliconObserver = siliconObserver
+        self.memoryFit = memoryFit
         self.promptCacheStore = PromptCacheStore(
             root: promptCacheRoot,
             maxEntries: promptCache.maxEntries,
@@ -507,12 +513,28 @@ public actor MLXSwiftEngine: InferenceEngine {
 
     // MARK: InferenceEngine
 
+    /// Refuses a model whose weights cannot fit this machine, unless the
+    /// policy allows oversized models. `load(_:)` starts with it.
+    public func checkCanLoad(_ model: LocalModel) async throws {
+        let weightBytes = MemoryFit.weightBytes(of: model)
+        if memoryFit.refuses(weightBytes: weightBytes) {
+            throw EngineError.modelTooLargeForMemory(
+                model: model.id, weightBytes: weightBytes, physicalBytes: memoryFit.physicalBytes)
+        }
+    }
+
     /// Load a model from its local directory into memory.
     ///
     /// - Parameter model: The ``LocalModel`` to load. `model.directory` must contain
     ///   a valid MLX model (`config.json`, `.safetensors` weights, tokenizer files).
-    /// - Throws: ``EngineError/modelLoadFailed(reason:)`` if loading fails for any reason.
+    /// - Throws: ``EngineError/modelTooLargeForMemory(model:weightBytes:physicalBytes:)``
+    ///   if the weights cannot fit this machine and oversized models are not
+    ///   allowed; ``EngineError/modelLoadFailed(reason:)`` if loading fails.
     public func load(_ model: LocalModel) async throws {
+        // A model that cannot fit the machine is refused first, before the
+        // resident model is released for it: the engine stays as it was.
+        try await checkCanLoad(model)
+
         // Release whatever is resident before the new model allocates (keeping
         // the first until the second had finished allocating is the shape #130
         // found in the reranker swap). On an empty engine it resets state and

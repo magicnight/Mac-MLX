@@ -218,7 +218,23 @@ final class BenchmarkViewModel {
         // The task body only starts after `start()` returns, so a cancel plus
         // restart can already have retired this run before its first write.
         guard owns(generation) else { return }
-        let loadTime = await ensureModelLoaded(model: model, generation: generation)
+        let loadTime: Double
+        switch await ensureModelLoaded(model: model, generation: generation) {
+        case .success(let seconds):
+            loadTime = seconds
+        case .failure(let error):
+            // Another model may still be current and ready, and a generation
+            // would run against it: stop here, or its numbers are saved under
+            // this model's name.
+            await logs.log(
+                "Benchmark failed: \(error.localizedDescription)", level: .error, category: .engine)
+            guard owns(generation) else { return }
+            errorMessage = error.localizedDescription
+            isRunning = false
+            statusMessage = ""
+            runTask = nil
+            return
+        }
         // Ownership subsumes cancellation, so there is no separate `Task.isCancelled`
         // check here: `cancel()` invalidates the generation and cancels the task in
         // the same synchronous @MainActor step, so a cancelled task is always a
@@ -365,19 +381,23 @@ final class BenchmarkViewModel {
     /// Ensure `model` is loaded in the coordinator. If a different model
     /// (or nothing) is loaded, triggers a load and returns the measured
     /// cold-load time in seconds. Returns 0 when the model was already
-    /// loaded.
-    private func ensureModelLoaded(model: LocalModel, generation: Int) async -> Double {
+    /// loaded, and the load's error when it failed.
+    private func ensureModelLoaded(
+        model: LocalModel, generation: Int
+    ) async -> Result<Double, Error> {
         if coordinator.currentModel?.id == model.id,
            coordinator.status.isLoaded {
-            return 0
+            return .success(0)
         }
-        guard owns(generation) else { return 0 }
+        guard owns(generation) else { return .success(0) }
         statusMessage = "Loading \(model.id)…"
         let start = Date()
         // `adapter: nil` is what the coordinator's own default already resolved
         // to here; it is spelled out because the seam declares the full shape.
-        _ = await coordinator.load(model, adapter: nil)
-        return Date().timeIntervalSince(start)
+        if case .failure(let error) = await coordinator.load(model, adapter: nil) {
+            return .failure(error)
+        }
+        return .success(Date().timeIntervalSince(start))
     }
 
     // MARK: - History management

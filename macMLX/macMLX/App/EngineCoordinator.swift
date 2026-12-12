@@ -44,6 +44,19 @@ public final class EngineCoordinator {
     /// to hop.
     var onModelLoaded: (@MainActor (LocalModel) async -> Void)?
 
+    /// Asked before a load the user started when the model is tight on
+    /// memory (``MemoryFit/tight``): the model, its weight bytes and the
+    /// machine's physical bytes. `false` cancels the load. Set by `AppState`
+    /// to an alert; nil (tests, headless) means no question.
+    var confirmTightLoad: (@MainActor (LocalModel, Int64, UInt64) async -> Bool)?
+
+    /// Told about a load the user started that was refused as too large for
+    /// the machine. Set by `AppState` to an alert; nil means no report.
+    var reportRefusedLoad: (@MainActor (LocalModel, Error) async -> Void)?
+
+    /// Models whose tight load the user has confirmed since launch.
+    private var confirmedTightModelIDs: Set<String> = []
+
     // MARK: - Private state
 
     /// Pool of resident engines. Single-model-at-a-time UX is preserved
@@ -78,6 +91,11 @@ public final class EngineCoordinator {
     /// ``updatePromptCacheConfig(_:)``.
     private let promptCacheConfigBox: PromptCacheConfigBox
 
+    /// Live fit-check policy read by the pool factory each time it mints an
+    /// engine, and by `load` before the pool evicts anything. Pushed from
+    /// settings via ``updateMemoryFitPolicy(_:)``.
+    private let memoryFitPolicyBox: MemoryFitPolicyBox
+
     // MARK: - Init
 
     /// - Parameters:
@@ -94,12 +112,15 @@ public final class EngineCoordinator {
     public init(
         logs: LogManager,
         siliconObserver: (any SiliconEngineObserver)? = nil,
-        promptCache: PromptCacheConfig = PromptCacheConfig()
+        promptCache: PromptCacheConfig = PromptCacheConfig(),
+        engineFactory: ModelPool.EngineFactory? = nil
     ) {
         self.logs = logs
         self.engineID = .mlxSwift
         let configBox = PromptCacheConfigBox(promptCache)
         self.promptCacheConfigBox = configBox
+        let fitBox = MemoryFitPolicyBox(MemoryFitPolicy())
+        self.memoryFitPolicyBox = fitBox
         // Default budget: 50% of total RAM (10^9 GB — Apple convention).
         // Task 4 will persist this in SettingsManager and push updates
         // through `setPoolBudget(bytes:)`.
@@ -110,9 +131,11 @@ public final class EngineCoordinator {
         // factory so each freshly-minted engine reports its phase timeline and
         // reads the current prompt-cache budget. Passing nil observer resolves
         // to MLXSwiftEngine's own default (observer-free).
-        self.pool = ModelPool(maxBytes: budgetBytes) { _ in
-            MLXSwiftEngine(siliconObserver: siliconObserver, promptCache: configBox.current)
-        }
+        self.pool = ModelPool(maxBytes: budgetBytes, engineFactory: engineFactory ?? { _ in
+            MLXSwiftEngine(
+                siliconObserver: siliconObserver, promptCache: configBox.current,
+                memoryFit: fitBox.current)
+        })
     }
 
     // MARK: - Engine selection
@@ -147,10 +170,16 @@ public final class EngineCoordinator {
     /// newly-loaded model becomes the `currentModel`. Detection-only
     /// engines (`.swiftLM`, `.pythonMLX`) fail fast since the pool's
     /// factory always produces `MLXSwiftEngine`.
+    ///
+    /// - Parameter interactive: the user started this load and is there to
+    ///   answer a question. Only such a load asks ``confirmTightLoad`` before
+    ///   a model that is tight on memory; the API's cold swap and benchmarks
+    ///   never wait on a dialog.
     @discardableResult
     public func load(
         _ model: LocalModel,
-        adapter: LocalAdapter? = nil
+        adapter: LocalAdapter? = nil,
+        interactive: Bool
     ) async -> Result<Void, Error> {
         guard engineID == .mlxSwift else {
             let err = EngineError.unsupportedOperation(
@@ -158,6 +187,45 @@ public final class EngineCoordinator {
             )
             status = .error(err.localizedDescription)
             return .failure(err)
+        }
+        // The fit check runs here as well as in the engine: the pool evicts
+        // other models to make room before the engine sees the new one, and
+        // a model that will be refused must not cost a resident one. A model
+        // already resident is past the question: switching back to it loads
+        // nothing.
+        let alreadyResident = await pool.residentModelIDs().contains(model.id)
+        let policy = memoryFitPolicyBox.current
+        let weightBytes = MemoryFit.weightBytes(of: model)
+        if !alreadyResident, policy.refuses(weightBytes: weightBytes) {
+            let err = EngineError.modelTooLargeForMemory(
+                model: model.id, weightBytes: weightBytes, physicalBytes: policy.physicalBytes)
+            // A refusal changes nothing, so a model that is current stays
+            // shown as ready. With none, the error is all there is to show.
+            if currentModelID == nil {
+                status = .error(err.localizedDescription)
+            }
+            await logs.log(
+                "Model load refused: \(err.localizedDescription)", level: .error, category: .engine)
+            if interactive {
+                await reportRefusedLoad?(model, err)
+            }
+            return .failure(err)
+        }
+        if !alreadyResident, policy.assess(weightBytes: weightBytes) != .fits {
+            if interactive, !confirmedTightModelIDs.contains(model.id), let confirmTightLoad {
+                guard await confirmTightLoad(model, weightBytes, policy.physicalBytes) else {
+                    return .failure(CancellationError())
+                }
+                confirmedTightModelIDs.insert(model.id)
+            } else if !interactive {
+                // Nobody to ask (the API's cold swap, a benchmark): it loads,
+                // and the log says why memory is short afterwards.
+                await logs.log(
+                    "Loading \(model.id) with little memory to spare: "
+                        + "\(MemoryFit.gigabytes(UInt64(max(0, weightBytes)))) of weights, "
+                        + "\(MemoryFit.gigabytes(policy.physicalBytes)) of memory",
+                    level: .warning, category: .engine)
+            }
         }
         // POOL-1: remember who was current before this swap so we can
         // unpin them once the new model is successfully pinned.
@@ -392,6 +460,22 @@ public final class EngineCoordinator {
     /// the `setPoolBudget` push idiom for the model pool.
     public func updatePromptCacheConfig(_ config: PromptCacheConfig) {
         promptCacheConfigBox.set(config)
+    }
+
+    /// A load nobody is there to answer for: `load(_:adapter:interactive:)`
+    /// with `interactive` false. The form `BenchmarkEngineProviding` asks for.
+    @discardableResult
+    public func load(
+        _ model: LocalModel,
+        adapter: LocalAdapter? = nil
+    ) async -> Result<Void, Error> {
+        await load(model, adapter: adapter, interactive: false)
+    }
+
+    /// Push the fit-check policy (`Settings.allowOversizedModels`) so the
+    /// next load, and every engine minted after this call, uses it.
+    public func updateMemoryFitPolicy(_ policy: MemoryFitPolicy) {
+        memoryFitPolicyBox.set(policy)
     }
 }
 

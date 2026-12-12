@@ -90,6 +90,10 @@ public struct Settings: Codable, Equatable, Sendable {
     /// for small-memory Macs.
     public var maxResidentMemoryGB: Int
 
+    /// Load a model whose weights exceed what this machine can hold
+    /// (``MemoryFit/doesNotFit``) instead of refusing it. Default `false`.
+    public var allowOversizedModels: Bool
+
     // MARK: - Speech I/O (v0.6+)
 
     /// Master toggle for speech features — `false` keeps mic capture
@@ -159,6 +163,7 @@ public struct Settings: Codable, Equatable, Sendable {
         kvCacheColdGB: 20,
         kvCacheColdEnabled: true,
         maxResidentMemoryGB: max(4, Int(MemoryProbe.totalMemoryGB()) / 2),
+        allowOversizedModels: false,
         audioEnabled: false,
         sttModel: nil,
         ttsModel: nil,
@@ -201,6 +206,7 @@ public struct Settings: Codable, Equatable, Sendable {
         kvCacheColdGB: Int = 20,
         kvCacheColdEnabled: Bool = true,
         maxResidentMemoryGB: Int = max(4, Int(MemoryProbe.totalMemoryGB()) / 2),
+        allowOversizedModels: Bool = false,
         audioEnabled: Bool = false,
         sttModel: String? = nil,
         ttsModel: String? = nil,
@@ -226,6 +232,7 @@ public struct Settings: Codable, Equatable, Sendable {
         self.kvCacheColdGB = kvCacheColdGB
         self.kvCacheColdEnabled = kvCacheColdEnabled
         self.maxResidentMemoryGB = maxResidentMemoryGB
+        self.allowOversizedModels = allowOversizedModels
         self.audioEnabled = audioEnabled
         self.sttModel = sttModel
         self.ttsModel = ttsModel
@@ -258,6 +265,7 @@ public struct Settings: Codable, Equatable, Sendable {
         case kvCacheColdGB
         case kvCacheColdEnabled
         case maxResidentMemoryGB
+        case allowOversizedModels
         case audioEnabled
         case sttModel
         case ttsModel
@@ -293,6 +301,8 @@ public struct Settings: Codable, Equatable, Sendable {
         self.maxResidentMemoryGB =
             (try c.decodeIfPresent(Int.self, forKey: .maxResidentMemoryGB))
             ?? max(4, Int(MemoryProbe.totalMemoryGB()) / 2)
+        self.allowOversizedModels =
+            try c.decodeIfPresent(Bool.self, forKey: .allowOversizedModels) ?? false
         // v0.6 audio fields — pre-v0.6 settings.json files don't carry
         // them. Fall back to "audio off" so existing installs upgrade
         // without surprise mic permission prompts.

@@ -261,6 +261,13 @@ public final class AppState {
         // Read the settings actor's live `current` (not the `loaded` snapshot) so a
         // write that raced this bootstrap can't push a stale budget.
         coordinator.updatePromptCacheConfig(PromptCacheConfig(from: await settings.current))
+        coordinator.updateMemoryFitPolicy(MemoryFitPolicy(from: await settings.current))
+        coordinator.confirmTightLoad = { model, weightBytes, physicalBytes in
+            await TightLoadAlert.confirm(model: model, weightBytes: weightBytes, physicalBytes: physicalBytes)
+        }
+        coordinator.reportRefusedLoad = { model, error in
+            await TightLoadAlert.reportRefusal(model: model, error: error)
+        }
         coordinator.switchTo(loaded.preferredEngine)
         await applyHFEndpoint(loaded.hfEndpoint)
         // Start draining the engine's phase-timeline events for the whole app
@@ -563,6 +570,9 @@ public final class AppState {
         do {
             try await settings.update(mutate)
             currentSettings = await settings.current
+            // Pushed here, not from a view: the fit check must follow the
+            // setting whether or not Settings is still on screen.
+            coordinator.updateMemoryFitPolicy(MemoryFitPolicy(from: currentSettings))
         } catch {
             await logs.log(
                 "Failed to persist settings: \(error.localizedDescription)",

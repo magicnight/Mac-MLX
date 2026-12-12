@@ -21,10 +21,13 @@ struct ServeCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Disable TUI dashboard and use plain stdout.")
     var noTui = false
 
+    @Flag(name: .customLong("allow-oversized"), help: "Load a model even when its weights exceed what this Mac's memory can hold.")
+    var allowOversized = false
+
     func run() async throws {
         let ctx = try await CLIContext.bootstrap()
         // Honour `settings.preferredEngine` — keeps CLI + GUI consistent.
-        let engine = try ctx.makeEngine()
+        let engine = try ctx.makeEngine(allowOversized: allowOversized)
 
         if let modelName = model {
             let models = try await ctx.library.scan(ctx.settings.modelDirectory)
@@ -34,6 +37,9 @@ struct ServeCommand: AsyncParsableCommand {
                 throw ValidationError("Model not found: \(modelName). Run `macmlx list` to see available models.")
             }
             print("Loading model \(local.displayName)…")
+            MemoryFitNotice.warn(
+                about: local,
+                policy: MemoryFitNotice.policy(settings: ctx.settings, allowOversizedFlag: allowOversized))
             try await engine.load(local)
             print("Model loaded.")
         }

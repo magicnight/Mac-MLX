@@ -2744,6 +2744,9 @@ public actor HummingbirdServer {
             if let hook {
                 try await hook(target)
             } else if let engine = await provider() {
+                // Asked before the resident model is released, so a model
+                // the engine refuses leaves the resident one serving.
+                try await engine.checkCanLoad(target)
                 try? await engine.unload()
                 try await engine.load(target)
             } else {

@@ -61,6 +61,30 @@ final class BenchmarkViewModelRunLifecycleTests {
         try? FileManager.default.removeItem(at: temporaryDirectory)
     }
 
+    // MARK: - A model that did not load is not benchmarked
+
+    /// Another model is current and ready, so a generation would succeed
+    /// against it: the run must stop at the failed load instead of saving
+    /// that model's numbers under the selected model's name.
+    @Test("A run whose model fails to load measures nothing")
+    func aFailedLoadEndsTheRun() async {
+        engine.currentModel = LocalModel(
+            id: "other-model", displayName: "Other", directory: URL(fileURLWithPath: "/nonexistent/other"),
+            sizeBytes: 1024, format: .mlx, quantization: nil, parameterCount: nil, architecture: nil)
+        engine.status = .ready(model: "other-model")
+        engine.nextLoadFailure = EngineError.modelTooLargeForMemory(
+            model: model.id, weightBytes: 950, physicalBytes: 1_000)
+
+        viewModel.start()
+        await waitUntil("the run to end") { viewModel.isRunning == false }
+
+        #expect(engine.loadCount == 1)
+        #expect(engine.generateCount == 0)
+        #expect(viewModel.errorMessage?.contains("too large for this Mac") == true)
+        #expect(viewModel.lastResult == nil)
+        #expect(await storedResultCount() == 0)
+    }
+
     // MARK: - Invariant 1: a retired run must not clobber the live one
 
     @Test("A cancelled run finishing later leaves the restarted run's state alone")

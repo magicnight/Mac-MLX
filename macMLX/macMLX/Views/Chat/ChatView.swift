@@ -251,11 +251,15 @@ private struct ChatContent: View {
         if model.id == appState.coordinator.currentModel?.id { return }
         switchingToModelID = model.id
         Task {
-            _ = await appState.coordinator.load(model)
+            let result = await appState.coordinator.load(model, interactive: true)
             switchingToModelID = nil
             // Start a fresh conversation so the new model doesn't inherit
             // tokens produced by the previous model's tokenizer/template.
-            viewModel.createNew()
+            // A load that was refused or declined changed no model, and
+            // keeps the conversation.
+            if case .success = result {
+                viewModel.createNew()
+            }
         }
     }
 
