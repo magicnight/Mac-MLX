@@ -9,6 +9,20 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **A model that cannot fit the machine is refused before it loads.** A
+  model whose weight files are larger than 90% of physical memory used to
+  load anyway, into swap, with no message. The engine now refuses it with an
+  error that gives both sizes, on every path: the app, `macmlx run`,
+  `macmlx serve`, the MCP bridge and the API's cold swap, where the model
+  that was serving stays loaded. Above 70% the model loads with a warning:
+  the app asks once per model before a load you start, the CLI prints a line
+  to stderr, and an API-triggered load is not held up. To load an oversized
+  model anyway, turn on "Load models larger than memory" in Settings
+  (`allowOversizedModels` in `settings.json`) or pass `--allow-oversized` to
+  `macmlx run` or `macmlx serve`. The check weighs the weight files against
+  physical memory only; it does not count what generation adds.
+
 ### Changed
 - **The engine is upstream mlx-swift 0.33.1 (core v0.32.5); the fork is
   retired.** Since 2026-07 the engine was built on a fork of mlx-swift that
