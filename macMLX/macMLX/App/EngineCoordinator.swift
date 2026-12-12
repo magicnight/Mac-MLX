@@ -174,7 +174,7 @@ public final class EngineCoordinator {
     public func load(
         _ model: LocalModel,
         adapter: LocalAdapter? = nil,
-        interactive: Bool = false
+        interactive: Bool
     ) async -> Result<Void, Error> {
         guard engineID == .mlxSwift else {
             let err = EngineError.unsupportedOperation(
@@ -437,6 +437,16 @@ public final class EngineCoordinator {
     /// the `setPoolBudget` push idiom for the model pool.
     public func updatePromptCacheConfig(_ config: PromptCacheConfig) {
         promptCacheConfigBox.set(config)
+    }
+
+    /// A load nobody is there to answer for: `load(_:adapter:interactive:)`
+    /// with `interactive` false. The form `BenchmarkEngineProviding` asks for.
+    @discardableResult
+    public func load(
+        _ model: LocalModel,
+        adapter: LocalAdapter? = nil
+    ) async -> Result<Void, Error> {
+        await load(model, adapter: adapter, interactive: false)
     }
 
     /// Push the fit-check policy (`Settings.allowOversizedModels`) so the
