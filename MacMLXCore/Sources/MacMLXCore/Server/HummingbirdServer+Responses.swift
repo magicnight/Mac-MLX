@@ -34,7 +34,8 @@ extension HummingbirdServer {
 
     func handleResponses(
         request: Request,
-        context: BasicRequestContext
+        context: BasicRequestContext,
+        imageFiles: RequestImageFiles
     ) async throws -> Response {
         let buffer: ByteBuffer
         do {
@@ -64,7 +65,7 @@ extension HummingbirdServer {
         }
         let translation: ResponsesInputTranslator.Translation
         do {
-            translation = try ResponsesInputTranslator.translate(responsesRequest)
+            translation = try ResponsesInputTranslator.translate(responsesRequest, imageFiles: imageFiles)
         } catch let error as ResponsesInputTranslator.TranslationError {
             return errorResponse(status: .badRequest, message: error.message, code: "invalid_request_error")
         }

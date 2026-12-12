@@ -228,17 +228,17 @@ enum MultimodalContent: Decodable, Sendable {
     }
 
     /// Decode any base64 data URLs into `ImageAttachment` values backed
-    /// by tmpfile copies. Caps:
+    /// by temp files that `files` owns. Caps:
     /// - 4 images per call (further parts silently dropped)
     /// - 10 MB per image (oversized parts silently dropped)
     /// - data URL only — `http(s)://` and `file://` are not fetched
-    func extractImages() -> [ImageAttachment] {
+    func extractImages(into files: RequestImageFiles) -> [ImageAttachment] {
         guard case .parts(let parts) = self else { return [] }
         var out: [ImageAttachment] = []
         for part in parts {
             guard part.type == "image_url",
                   let urlStr = part.image_url?.url,
-                  let attachment = MultimodalContent.decodeDataURL(urlStr)
+                  let attachment = MultimodalContent.decodeDataURL(urlStr, into: files)
             else { continue }
             out.append(attachment)
             if out.count >= 4 { break }
@@ -249,7 +249,7 @@ enum MultimodalContent: Decodable, Sendable {
     /// Best-effort base64 data-URL → on-disk image. Returns nil on
     /// any malformed input or unsupported MIME so callers can simply
     /// drop the part.
-    static func decodeDataURL(_ urlStr: String) -> ImageAttachment? {
+    static func decodeDataURL(_ urlStr: String, into files: RequestImageFiles) -> ImageAttachment? {
         guard urlStr.hasPrefix("data:") else { return nil }
         let body = urlStr.dropFirst("data:".count)
         let split = body.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
@@ -276,14 +276,7 @@ enum MultimodalContent: Decodable, Sendable {
         // 10 MB per image cap.
         if bytes.count > 10 * 1024 * 1024 { return nil }
 
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macmlx-http-img-\(UUID().uuidString).\(ext)")
-        do {
-            try bytes.write(to: tmp)
-            return ImageAttachment(fileURL: tmp, mimeType: mime)
-        } catch {
-            return nil
-        }
+        return files.write(bytes, pathExtension: ext).map { ImageAttachment(fileURL: $0, mimeType: mime) }
     }
 }
 
@@ -568,20 +561,20 @@ private enum AnthropicContent: Decodable, Sendable {
     }
 
     /// Decode any base64 image blocks into `ImageAttachment` values
-    /// backed by tmpfile copies. Caps mirror the OpenAI path:
+    /// backed by temp files that `files` owns. Caps mirror the OpenAI path:
     /// - 4 images per call (further blocks silently dropped)
     /// - 10 MB per image (oversized blocks silently dropped)
     ///
     /// Unlike OpenAI's data-URL form, Anthropic supplies `media_type` +
     /// raw base64 `data` directly, so we decode the bytes straight from
     /// `source.data` without any data-URL parsing.
-    func extractImages() -> [ImageAttachment] {
+    func extractImages(into files: RequestImageFiles) -> [ImageAttachment] {
         guard case .blocks(let blocks) = self else { return [] }
         var out: [ImageAttachment] = []
         for block in blocks {
             guard block.type == "image",
                   let source = block.source,
-                  let attachment = AnthropicContent.decodeImageSource(source)
+                  let attachment = AnthropicContent.decodeImageSource(source, into: files)
             else { continue }
             out.append(attachment)
             if out.count >= 4 { break }
@@ -592,7 +585,9 @@ private enum AnthropicContent: Decodable, Sendable {
     /// Best-effort base64 image block → on-disk image. Returns nil on
     /// malformed input or unsupported media type so callers can simply
     /// drop the block.
-    private static func decodeImageSource(_ source: AnthropicImageSource) -> ImageAttachment? {
+    private static func decodeImageSource(
+        _ source: AnthropicImageSource, into files: RequestImageFiles
+    ) -> ImageAttachment? {
         let mime = source.media_type
         let ext: String
         switch mime.lowercased() {
@@ -611,14 +606,7 @@ private enum AnthropicContent: Decodable, Sendable {
         // 10 MB per image cap.
         if bytes.count > 10 * 1024 * 1024 { return nil }
 
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macmlx-http-img-\(UUID().uuidString).\(ext)")
-        do {
-            try bytes.write(to: tmp)
-            return ImageAttachment(fileURL: tmp, mimeType: mime)
-        } catch {
-            return nil
-        }
+        return files.write(bytes, pathExtension: ext).map { ImageAttachment(fileURL: $0, mimeType: mime) }
     }
 }
 
@@ -814,7 +802,9 @@ func validateToolCallPairing(_ messages: [ChatMessage]) throws {
 /// `tool_calls` → `ChatMessage.toolCalls`. After per-message decode,
 /// `validateToolCallPairing` rejects an orphaned/duplicate-answered tool
 /// result or a duplicate assistant call id anywhere in the history.
-private func decodeOpenAIMessages(_ messages: [ChatCompletionRequest.Message]) throws -> [ChatMessage] {
+private func decodeOpenAIMessages(
+    _ messages: [ChatCompletionRequest.Message], imageFiles: RequestImageFiles
+) throws -> [ChatMessage] {
     let decoded = try messages.compactMap { msg -> ChatMessage? in
         guard let role = MessageRole(rawValue: msg.role), role != .system else {
             return nil
@@ -848,7 +838,7 @@ private func decodeOpenAIMessages(_ messages: [ChatCompletionRequest.Message]) t
         return ChatMessage(
             role: role,
             content: msg.content?.text ?? "",
-            images: msg.content?.extractImages() ?? [],
+            images: msg.content?.extractImages(into: imageFiles) ?? [],
             toolCalls: (toolCalls?.isEmpty == false) ? toolCalls : nil,
             // Reasoning belongs to the assistant's own turns only.
             reasoning: role == .assistant ? msg.replayedReasoning : nil
@@ -970,7 +960,9 @@ private func userMessages(
 /// After per-message decode, `validateToolCallPairing` rejects an
 /// orphaned/duplicate-answered tool result or a duplicate `tool_use` id
 /// anywhere in the history.
-private func decodeAnthropicMessages(_ messages: [AnthropicMessage]) throws -> [ChatMessage] {
+private func decodeAnthropicMessages(
+    _ messages: [AnthropicMessage], imageFiles: RequestImageFiles
+) throws -> [ChatMessage] {
     var out: [ChatMessage] = []
     for msg in messages {
         guard let role = MessageRole(rawValue: msg.role) else {
@@ -986,10 +978,10 @@ private func decodeAnthropicMessages(_ messages: [AnthropicMessage]) throws -> [
             continue
         }
         if role == .assistant {
-            out.append(try assistantMessage(fromAnthropic: blocks, images: msg.content.extractImages()))
+            out.append(try assistantMessage(fromAnthropic: blocks, images: msg.content.extractImages(into: imageFiles)))
         } else {
             out.append(
-                contentsOf: try userMessages(fromAnthropic: blocks, images: msg.content.extractImages()))
+                contentsOf: try userMessages(fromAnthropic: blocks, images: msg.content.extractImages(into: imageFiles)))
         }
     }
     try validateToolCallPairing(out)
@@ -1630,7 +1622,9 @@ public actor HummingbirdServer {
         // POST /v1/chat/completions
         router.post("/v1/chat/completions") { request, context -> Response in
             await server.incrementRequest()
-            return try await server.handleChatCompletions(request: request, context: context)
+            return try await Self.withRequestImageFiles { imageFiles in
+                try await server.handleChatCompletions(request: request, context: context, imageFiles: imageFiles)
+            }
         }
 
         // POST /v1 alias — some OpenAI-compat clients ("Custom API"
@@ -1643,15 +1637,21 @@ public actor HummingbirdServer {
         // connectivity tests).
         router.post("/v1") { request, context -> Response in
             await server.incrementRequest()
-            return try await server.handleChatCompletions(request: request, context: context)
+            return try await Self.withRequestImageFiles { imageFiles in
+                try await server.handleChatCompletions(request: request, context: context, imageFiles: imageFiles)
+            }
         }
         router.post("/") { request, context -> Response in
             await server.incrementRequest()
-            return try await server.handleChatCompletions(request: request, context: context)
+            return try await Self.withRequestImageFiles { imageFiles in
+                try await server.handleChatCompletions(request: request, context: context, imageFiles: imageFiles)
+            }
         }
         router.post("/v1/completions") { request, context -> Response in
             await server.incrementRequest()
-            return try await server.handleChatCompletions(request: request, context: context)
+            return try await Self.withRequestImageFiles { imageFiles in
+                try await server.handleChatCompletions(request: request, context: context, imageFiles: imageFiles)
+            }
         }
 
         // POST /v1/messages — Anthropic Messages API compatibility.
@@ -1660,7 +1660,9 @@ public actor HummingbirdServer {
         // GenerateRequest the OpenAI path uses so one engine serves both.
         router.post("/v1/messages") { request, context -> Response in
             await server.incrementRequest()
-            return try await server.handleAnthropicMessages(request: request, context: context)
+            return try await Self.withRequestImageFiles { imageFiles in
+                try await server.handleAnthropicMessages(request: request, context: context, imageFiles: imageFiles)
+            }
         }
 
         // POST /v1/messages/count_tokens — Anthropic token counting: the
@@ -1668,7 +1670,9 @@ public actor HummingbirdServer {
         // the engine (see HummingbirdServer+CountTokens.swift).
         router.post("/v1/messages/count_tokens") { request, context -> Response in
             await server.incrementRequest()
-            return try await server.handleAnthropicCountTokens(request: request, context: context)
+            return try await Self.withRequestImageFiles { imageFiles in
+                try await server.handleAnthropicCountTokens(request: request, context: context, imageFiles: imageFiles)
+            }
         }
 
         // POST /v1/responses — OpenAI Responses API (v0.11). Codex and other
@@ -1677,7 +1681,9 @@ public actor HummingbirdServer {
         // HummingbirdServer+Responses.swift).
         router.post("/v1/responses") { request, context -> Response in
             await server.incrementRequest()
-            return try await server.handleResponses(request: request, context: context)
+            return try await Self.withRequestImageFiles { imageFiles in
+                try await server.handleResponses(request: request, context: context, imageFiles: imageFiles)
+            }
         }
 
         // POST /v1/embeddings — OpenAI-compatible text embeddings (v0.5.2).
@@ -1783,7 +1789,9 @@ public actor HummingbirdServer {
         // Route the doubled form to the same handler.
         router.post("/v1/chat/completions/chat/completions") { request, context -> Response in
             await server.incrementRequest()
-            return try await server.handleChatCompletions(request: request, context: context)
+            return try await Self.withRequestImageFiles { imageFiles in
+                try await server.handleChatCompletions(request: request, context: context, imageFiles: imageFiles)
+            }
         }
 
         return router
@@ -1874,7 +1882,8 @@ public actor HummingbirdServer {
 
     private func handleChatCompletions(
         request: Request,
-        context: BasicRequestContext
+        context: BasicRequestContext,
+        imageFiles: RequestImageFiles
     ) async throws -> Response {
         let buffer = try await request.body.collect(upTo: context.maxUploadSize)
         guard let data = buffer.getData(at: buffer.readerIndex, length: buffer.readableBytes) else {
@@ -1956,7 +1965,7 @@ public actor HummingbirdServer {
         // block is a 400 (never a silent drop).
         let messages: [ChatMessage]
         do {
-            messages = try decodeOpenAIMessages(chatReq.messages)
+            messages = try decodeOpenAIMessages(chatReq.messages, imageFiles: imageFiles)
         } catch let error as ToolHistoryDecodeError {
             return errorResponse(
                 status: .badRequest,
@@ -3396,7 +3405,8 @@ public actor HummingbirdServer {
     /// to the Anthropic streaming or non-streaming responder.
     private func handleAnthropicMessages(
         request: Request,
-        context: BasicRequestContext
+        context: BasicRequestContext,
+        imageFiles: RequestImageFiles
     ) async throws -> Response {
         let buffer: ByteBuffer
         do {
@@ -3418,7 +3428,8 @@ public actor HummingbirdServer {
         let genRequest: GenerateRequest
         let thinkingReply: AnthropicThinkingReply
         do {
-            (genRequest, thinkingReply) = try await anthropicGenerateRequest(from: data, requiresMaxTokens: true)
+            (genRequest, thinkingReply) = try await anthropicGenerateRequest(
+                from: data, requiresMaxTokens: true, imageFiles: imageFiles)
         } catch let error as AnthropicRequestError {
             return anthropicErrorResponse(status: .badRequest, message: error.message, type: "invalid_request_error")
         }
@@ -3492,7 +3503,8 @@ public actor HummingbirdServer {
     /// - Throws: `AnthropicRequestError` with the 400's message.
     func anthropicGenerateRequest(
         from data: Data,
-        requiresMaxTokens: Bool
+        requiresMaxTokens: Bool,
+        imageFiles: RequestImageFiles
     ) async throws -> (request: GenerateRequest, thinkingReply: AnthropicThinkingReply) {
         let req: AnthropicMessagesRequest
         do {
@@ -3525,7 +3537,7 @@ public actor HummingbirdServer {
             conversation.append(ChatMessage(role: .system, content: system))
         }
         do {
-            conversation.append(contentsOf: try decodeAnthropicMessages(req.messages))
+            conversation.append(contentsOf: try decodeAnthropicMessages(req.messages, imageFiles: imageFiles))
         } catch let error as ToolHistoryDecodeError {
             throw AnthropicRequestError(message: error.message)
         }
