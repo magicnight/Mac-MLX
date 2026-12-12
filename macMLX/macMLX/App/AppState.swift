@@ -263,7 +263,10 @@ public final class AppState {
         coordinator.updatePromptCacheConfig(PromptCacheConfig(from: await settings.current))
         coordinator.updateMemoryFitPolicy(MemoryFitPolicy(from: await settings.current))
         coordinator.confirmTightLoad = { model, weightBytes, physicalBytes in
-            TightLoadAlert.confirm(model: model, weightBytes: weightBytes, physicalBytes: physicalBytes)
+            await TightLoadAlert.confirm(model: model, weightBytes: weightBytes, physicalBytes: physicalBytes)
+        }
+        coordinator.reportRefusedLoad = { model, error in
+            await TightLoadAlert.reportRefusal(model: model, error: error)
         }
         coordinator.switchTo(loaded.preferredEngine)
         await applyHFEndpoint(loaded.hfEndpoint)
@@ -567,6 +570,9 @@ public final class AppState {
         do {
             try await settings.update(mutate)
             currentSettings = await settings.current
+            // Pushed here, not from a view: the fit check must follow the
+            // setting whether or not Settings is still on screen.
+            coordinator.updateMemoryFitPolicy(MemoryFitPolicy(from: currentSettings))
         } catch {
             await logs.log(
                 "Failed to persist settings: \(error.localizedDescription)",

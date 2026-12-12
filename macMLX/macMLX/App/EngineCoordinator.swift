@@ -170,12 +170,12 @@ public final class EngineCoordinator {
     /// newly-loaded model becomes the `currentModel`. Detection-only
     /// engines (`.swiftLM`, `.pythonMLX`) fail fast since the pool's
     /// factory always produces `MLXSwiftEngine`.
-    @discardableResult
     ///
     /// - Parameter interactive: the user started this load and is there to
     ///   answer a question. Only such a load asks ``confirmTightLoad`` before
     ///   a model that is tight on memory; the API's cold swap and benchmarks
     ///   never wait on a dialog.
+    @discardableResult
     public func load(
         _ model: LocalModel,
         adapter: LocalAdapter? = nil,
@@ -190,24 +190,42 @@ public final class EngineCoordinator {
         }
         // The fit check runs here as well as in the engine: the pool evicts
         // other models to make room before the engine sees the new one, and
-        // a model that will be refused must not cost a resident one.
+        // a model that will be refused must not cost a resident one. A model
+        // already resident is past the question: switching back to it loads
+        // nothing.
+        let alreadyResident = await pool.residentModelIDs().contains(model.id)
         let policy = memoryFitPolicyBox.current
         let weightBytes = MemoryFit.weightBytes(of: model)
-        if policy.refuses(weightBytes: weightBytes) {
+        if !alreadyResident, policy.refuses(weightBytes: weightBytes) {
             let err = EngineError.modelTooLargeForMemory(
                 model: model.id, weightBytes: weightBytes, physicalBytes: policy.physicalBytes)
-            status = .error(err.localizedDescription)
+            // A refusal changes nothing, so a model that is current stays
+            // shown as ready. With none, the error is all there is to show.
+            if currentModelID == nil {
+                status = .error(err.localizedDescription)
+            }
             await logs.log(
                 "Model load refused: \(err.localizedDescription)", level: .error, category: .engine)
+            if interactive {
+                await reportRefusedLoad?(model, err)
+            }
             return .failure(err)
         }
-        if interactive, policy.assess(weightBytes: weightBytes) != .fits,
-            !confirmedTightModelIDs.contains(model.id), let confirmTightLoad
-        {
-            guard await confirmTightLoad(model, weightBytes, policy.physicalBytes) else {
-                return .failure(CancellationError())
+        if !alreadyResident, policy.assess(weightBytes: weightBytes) != .fits {
+            if interactive, !confirmedTightModelIDs.contains(model.id), let confirmTightLoad {
+                guard await confirmTightLoad(model, weightBytes, policy.physicalBytes) else {
+                    return .failure(CancellationError())
+                }
+                confirmedTightModelIDs.insert(model.id)
+            } else if !interactive {
+                // Nobody to ask (the API's cold swap, a benchmark): it loads,
+                // and the log says why memory is short afterwards.
+                await logs.log(
+                    "Loading \(model.id) with little memory to spare: "
+                        + "\(MemoryFit.gigabytes(UInt64(max(0, weightBytes)))) of weights, "
+                        + "\(MemoryFit.gigabytes(policy.physicalBytes)) of memory",
+                    level: .warning, category: .engine)
             }
-            confirmedTightModelIDs.insert(model.id)
         }
         // POOL-1: remember who was current before this swap so we can
         // unpin them once the new model is successfully pinned.
@@ -458,56 +476,5 @@ public final class EngineCoordinator {
     /// next load, and every engine minted after this call, uses it.
     public func updateMemoryFitPolicy(_ policy: MemoryFitPolicy) {
         memoryFitPolicyBox.set(policy)
-    }
-}
-
-/// Thread-safe holder for the fit-check policy, read by the `@Sendable` pool
-/// factory. Same shape and reasoning as ``PromptCacheConfigBox``.
-private nonisolated final class MemoryFitPolicyBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: MemoryFitPolicy
-
-    init(_ value: MemoryFitPolicy) {
-        self.value = value
-    }
-
-    var current: MemoryFitPolicy {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
-
-    func set(_ new: MemoryFitPolicy) {
-        lock.lock()
-        defer { lock.unlock() }
-        value = new
-    }
-}
-
-/// Thread-safe holder for the prompt-cache budget the (synchronous, `@Sendable`)
-/// pool factory reads when minting each engine. `@unchecked Sendable` with an
-/// `NSLock` mirrors the repo's other tiny cross-isolation boxes (e.g.
-/// `HFDownloader.SpeedSampler`): the lock carries the synchronisation, the state
-/// is a small value type, so a plain lock is the right primitive. `nonisolated`
-/// opts the box out of the app target's default `@MainActor` isolation so the
-/// `@Sendable` factory closure can read `current` off the main actor.
-private nonisolated final class PromptCacheConfigBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: PromptCacheConfig
-
-    init(_ value: PromptCacheConfig) {
-        self.value = value
-    }
-
-    var current: PromptCacheConfig {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
-
-    func set(_ new: PromptCacheConfig) {
-        lock.lock()
-        defer { lock.unlock() }
-        value = new
     }
 }

@@ -34,8 +34,11 @@ public enum MemoryFit: Equatable, Sendable {
         model.sizeBytes > 0 ? model.sizeBytes : estimateModelSize(at: model.directory)
     }
 
-    /// `bytes` in Apple's 10^9 gigabytes, one decimal, for messages.
+    /// `bytes` in gigabytes of 2^30, one decimal, for messages. That is the
+    /// unit macOS labels memory in: a 64 GB Mac has 64 * 2^30 bytes, and in
+    /// 10^9 units would read as 68.7. Weights are shown in the same unit so
+    /// the two numbers in a message compare the way the check compares them.
     public static func gigabytes(_ bytes: UInt64) -> String {
-        String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
+        String(format: "%.1f GB", Double(bytes) / 1_073_741_824)
     }
 }

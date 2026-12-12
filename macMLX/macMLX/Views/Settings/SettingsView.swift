@@ -123,7 +123,6 @@ struct SettingsView: View {
             // never receives a partial combination of KV fields.
             appState.coordinator.updatePromptCacheConfig(
                 PromptCacheConfig(from: newSettings))
-            appState.coordinator.updateMemoryFitPolicy(MemoryFitPolicy(from: newSettings))
         }
         .sheet(isPresented: $showOnboarding) {
             OnboardingWindow {

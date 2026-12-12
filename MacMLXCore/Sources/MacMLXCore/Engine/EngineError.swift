@@ -80,8 +80,8 @@ public enum EngineError: LocalizedError, Equatable, Sendable {
             return "Model '\(model)' is too large for this Mac: its weights are "
                 + "\(MemoryFit.gigabytes(UInt64(max(0, weightBytes)))) and the machine has "
                 + "\(MemoryFit.gigabytes(physicalBytes)) of memory. To load it anyway, turn on "
-                + "`allowOversizedModels` in Settings or ~/.mac-mlx/settings.json, or pass "
-                + "--allow-oversized to `macmlx run` or `macmlx serve`."
+                + "\"Load models larger than memory\" in Settings (`allowOversizedModels` in "
+                + "~/.mac-mlx/settings.json), or pass --allow-oversized to `macmlx run` or `macmlx serve`."
         }
     }
 }
