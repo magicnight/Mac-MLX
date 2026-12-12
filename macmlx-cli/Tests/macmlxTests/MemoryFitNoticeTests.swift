@@ -23,14 +23,14 @@ struct MemoryFitNoticeTests {
 
     @Test
     func aModelThatFitsGetsNoWarning() {
-        let policy = MemoryFitPolicy(allowOversized: false, physicalBytes: 100_000_000_000)
-        #expect(MemoryFitNotice.warning(for: model(sizeBytes: 10_000_000_000), policy: policy) == nil)
+        let policy = MemoryFitPolicy(allowOversized: false, physicalBytes: 100 * 1_073_741_824)
+        #expect(MemoryFitNotice.warning(for: model(sizeBytes: 10 * 1_073_741_824), policy: policy) == nil)
     }
 
     @Test
     func aTightModelGetsAWarningWithBothSizes() throws {
-        let policy = MemoryFitPolicy(allowOversized: false, physicalBytes: 100_000_000_000)
-        let warning = try #require(MemoryFitNotice.warning(for: model(sizeBytes: 80_000_000_000), policy: policy))
+        let policy = MemoryFitPolicy(allowOversized: false, physicalBytes: 100 * 1_073_741_824)
+        let warning = try #require(MemoryFitNotice.warning(for: model(sizeBytes: 80 * 1_073_741_824), policy: policy))
         #expect(warning.contains("Big Model"))
         #expect(warning.contains("80.0 GB"))
         #expect(warning.contains("100.0 GB"))
@@ -39,14 +39,14 @@ struct MemoryFitNoticeTests {
     /// The engine refuses it, with its own message.
     @Test
     func anOversizedModelGetsNoWarningWhenItWillBeRefused() {
-        let policy = MemoryFitPolicy(allowOversized: false, physicalBytes: 100_000_000_000)
-        #expect(MemoryFitNotice.warning(for: model(sizeBytes: 95_000_000_000), policy: policy) == nil)
+        let policy = MemoryFitPolicy(allowOversized: false, physicalBytes: 100 * 1_073_741_824)
+        #expect(MemoryFitNotice.warning(for: model(sizeBytes: 95 * 1_073_741_824), policy: policy) == nil)
     }
 
     @Test
     func anOversizedModelLoadedAnywayGetsAWarning() throws {
-        let policy = MemoryFitPolicy(allowOversized: true, physicalBytes: 100_000_000_000)
-        let warning = try #require(MemoryFitNotice.warning(for: model(sizeBytes: 95_000_000_000), policy: policy))
+        let policy = MemoryFitPolicy(allowOversized: true, physicalBytes: 100 * 1_073_741_824)
+        let warning = try #require(MemoryFitNotice.warning(for: model(sizeBytes: 95 * 1_073_741_824), policy: policy))
         #expect(warning.contains("95.0 GB"))
     }
 }

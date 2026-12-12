@@ -57,7 +57,7 @@ struct MLXSwiftEngineMemoryFitTests {
     @Test
     func theMessageGivesBothSizesAndNamesTheOverride() {
         let error = EngineError.modelTooLargeForMemory(
-            model: "big", weightBytes: 120_000_000_000, physicalBytes: 64_000_000_000)
+            model: "big", weightBytes: 120 * 1_073_741_824, physicalBytes: 64 * 1_073_741_824)
         let message = error.errorDescription ?? ""
         #expect(message.contains("big"))
         #expect(message.contains("120.0 GB"))

@@ -55,6 +55,10 @@ final class StubBenchmarkEngine: BenchmarkEngineProviding {
 
     // MARK: - Recorded calls
 
+    /// What the next `load` fails with. A failed load leaves `currentModel`
+    /// and `status` as they were, as the coordinator does on a refusal.
+    var nextLoadFailure: Error?
+
     private(set) var loadCount = 0
     private(set) var generateCount = 0
 
@@ -63,6 +67,10 @@ final class StubBenchmarkEngine: BenchmarkEngineProviding {
     @discardableResult
     func load(_ model: LocalModel, adapter: LocalAdapter?) async -> Result<Void, Error> {
         loadCount += 1
+        if let failure = nextLoadFailure {
+            nextLoadFailure = nil
+            return .failure(failure)
+        }
         currentModel = model
         status = .ready(model: model.id)
         return .success(())

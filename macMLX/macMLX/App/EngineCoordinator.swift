@@ -50,6 +50,10 @@ public final class EngineCoordinator {
     /// to an alert; nil (tests, headless) means no question.
     var confirmTightLoad: (@MainActor (LocalModel, Int64, UInt64) async -> Bool)?
 
+    /// Told about a load the user started that was refused as too large for
+    /// the machine. Set by `AppState` to an alert; nil means no report.
+    var reportRefusedLoad: (@MainActor (LocalModel, Error) async -> Void)?
+
     /// Models whose tight load the user has confirmed since launch.
     private var confirmedTightModelIDs: Set<String> = []
 
@@ -108,7 +112,8 @@ public final class EngineCoordinator {
     public init(
         logs: LogManager,
         siliconObserver: (any SiliconEngineObserver)? = nil,
-        promptCache: PromptCacheConfig = PromptCacheConfig()
+        promptCache: PromptCacheConfig = PromptCacheConfig(),
+        engineFactory: ModelPool.EngineFactory? = nil
     ) {
         self.logs = logs
         self.engineID = .mlxSwift
@@ -126,11 +131,11 @@ public final class EngineCoordinator {
         // factory so each freshly-minted engine reports its phase timeline and
         // reads the current prompt-cache budget. Passing nil observer resolves
         // to MLXSwiftEngine's own default (observer-free).
-        self.pool = ModelPool(maxBytes: budgetBytes) { _ in
+        self.pool = ModelPool(maxBytes: budgetBytes, engineFactory: engineFactory ?? { _ in
             MLXSwiftEngine(
                 siliconObserver: siliconObserver, promptCache: configBox.current,
                 memoryFit: fitBox.current)
-        }
+        })
     }
 
     // MARK: - Engine selection

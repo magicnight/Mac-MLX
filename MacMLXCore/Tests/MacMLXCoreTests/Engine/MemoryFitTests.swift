@@ -83,4 +83,12 @@ struct MemoryFitTests {
         #expect(try JSONDecoder().decode(Settings.self, from: older).allowOversizedModels == false)
         #expect(MemoryFitPolicy(from: settings).allowOversized == true)
     }
+
+    /// Memory is counted the way macOS labels it: a 64 GB Mac reports
+    /// 64 * 2^30 bytes, and must read as 64, not 68.7.
+    @Test
+    func sizesAreShownInTheUnitMacOSLabelsMemoryIn() {
+        #expect(MemoryFit.gigabytes(64 * 1_073_741_824) == "64.0 GB")
+        #expect(MemoryFit.gigabytes(137_438_953_472) == "128.0 GB")
+    }
 }
