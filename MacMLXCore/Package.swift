@@ -100,6 +100,15 @@ let package = Package(
         // does not expose), so Gemma 4's and MiniCPM3's recursive schema macros
         // throw on a tool schema nested about 15 levels.
         //
+        // 3.4.0 parses a block tag's name used as a variable
+        // (huggingface/swift-jinja#118): Qwen4's template loops with
+        // `{% for call in ... %}`, which 3.2.1 refused to parse. It also moved
+        // a few behaviours to Jinja2's (a `set` inside a `for` no longer
+        // carries into the next iteration, integer `//` and `%` round down,
+        // `round` sends ties to the even digit); ten conversations, with and
+        // without the generation prompt, through the ten local checkpoints'
+        // templates rendered the same text on 3.2.1 and 3.4.0.
+        //
         // This declaration links Jinja into the render-parity TEST target, so
         // the tests render through the exact engine production uses, and into
         // the LIBRARY, which hands the chat template its tools as a
@@ -110,7 +119,7 @@ let package = Package(
         // and the app included. Moving it still means moving the pin in all
         // three lockfiles; the app's does not move on its own (see "Moving a
         // dependency").
-        .package(url: "https://github.com/huggingface/swift-jinja.git", from: "3.2.1"),
+        .package(url: "https://github.com/huggingface/swift-jinja.git", from: "3.4.0"),
         // `Jinja.Value.object` is an `OrderedDictionary`, so building one takes
         // OrderedCollections. swift-jinja already brings the package in (from
         // 1.0.0); 1.1.0 is where its `OrderedDictionary` settled.
