@@ -7,11 +7,16 @@ public enum MemoryProbe {
     ///
     /// Returns 0 on failure (sysctl error). Always non-negative.
     public static func totalMemoryGB() -> Double {
+        Double(totalMemoryBytes()) / 1_000_000_000
+    }
+
+    /// Total physical memory in bytes. Returns 0 on failure (sysctl error).
+    public static func totalMemoryBytes() -> UInt64 {
         var size: UInt64 = 0
         var sizeOfSize = MemoryLayout<UInt64>.size
         let result = sysctlbyname("hw.memsize", &size, &sizeOfSize, nil, 0)
         guard result == 0 else { return 0 }
-        return Double(size) / 1_000_000_000
+        return size
     }
 
     /// Resident set size of the current Mach task, in bytes.

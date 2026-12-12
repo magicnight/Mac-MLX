@@ -43,6 +43,10 @@ public enum EngineError: LocalizedError, Equatable, Sendable {
     /// protocol default). Distinct from `unsupportedOperation` so
     /// `/v1/messages/count_tokens` can answer 501 rather than 500.
     case tokenCountingUnsupported
+    /// The model's weights are larger than this machine can hold
+    /// (``MemoryFit/doesNotFit``), and the user has not allowed oversized
+    /// models. Thrown by a load before it touches the loader.
+    case modelTooLargeForMemory(model: String, weightBytes: Int64, physicalBytes: UInt64)
 
     public var errorDescription: String? {
         switch self {
@@ -72,6 +76,12 @@ public enum EngineError: LocalizedError, Equatable, Sendable {
             return reason
         case .tokenCountingUnsupported:
             return "token counting is not supported by this engine"
+        case .modelTooLargeForMemory(let model, let weightBytes, let physicalBytes):
+            return "Model '\(model)' is too large for this Mac: its weights are "
+                + "\(MemoryFit.gigabytes(UInt64(max(0, weightBytes)))) and the machine has "
+                + "\(MemoryFit.gigabytes(physicalBytes)) of memory. To load it anyway, turn on "
+                + "`allowOversizedModels` in Settings or ~/.mac-mlx/settings.json, or pass "
+                + "--allow-oversized to `macmlx run` or `macmlx serve`."
         }
     }
 }

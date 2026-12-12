@@ -19,6 +19,13 @@ public protocol InferenceEngine: Actor {
     /// Bring a model into memory. Replaces any previously loaded model.
     func load(_ model: LocalModel) async throws
 
+    /// Throws what `load(_:)` would throw without trying, when the engine
+    /// can tell: today, that the model's weights cannot fit this machine.
+    /// Changes nothing. A caller that releases the resident model before
+    /// loading the next one (the server's cold swap) asks first, so a
+    /// refusal leaves the resident model in place.
+    func checkCanLoad(_ model: LocalModel) async throws
+
     /// Apply a LoRA adapter to the currently-loaded model (v0.5+).
     ///
     /// Called after `load(_:)` to layer adapter weights on top of the
@@ -65,6 +72,9 @@ public protocol InferenceEngine: Actor {
 }
 
 extension InferenceEngine {
+    /// Default for engines with nothing to check before a load.
+    public func checkCanLoad(_ model: LocalModel) async throws {}
+
     /// Default no-op for engines that don't yet support LoRA adapters
     /// (test stubs, future CPU/Python engines, …). Throws nothing,
     /// silently leaves the model unchanged.
