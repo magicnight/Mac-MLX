@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Collapsible disclosure for a `<think>…</think>` block. Collapsed by
+/// Collapsible disclosure for a `<think>…</think>` block. Expanded by
 /// default. While streaming, the label animates an ASCII braille
 /// spinner; once the close tag arrives, it switches to a static
 /// "thought" label.

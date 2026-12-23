@@ -334,6 +334,49 @@ public final class EngineCoordinator {
     /// Stream tokens for `request` against the active engine. Returns an
     /// empty stream that finishes immediately if no model is loaded.
     public func generate(_ request: GenerateRequest) -> AsyncThrowingStream<GenerateChunk, Error> {
+        stream { $0.generate(request) }
+    }
+
+    /// `generate(_:)` for a chat turn: reasoning the chat template opened is
+    /// marked in the text (`InferenceEngine.generateMarkingReasoning(_:)`),
+    /// so a stored turn can be told apart from its answer even when it was
+    /// cut off. Looking at the prompt first is part of the generation here:
+    /// `status`, the pool's in-flight count and Stop all cover it.
+    /// `Benchmark` keeps to `generate(_:)`, which adds no work to time.
+    func generateMarkingReasoning(_ request: GenerateRequest) -> AsyncThrowingStream<GenerateChunk, Error> {
+        stream { $0.generateMarkingReasoning(request) }
+    }
+
+    /// ``generateMarkingReasoning(_:)`` as the MCP tool loop's model-turn
+    /// driver, callable off the main actor.
+    var toolLoopGenerator: @Sendable (GenerateRequest) -> AsyncThrowingStream<GenerateChunk, Error> {
+        { request in
+            AsyncThrowingStream { continuation in
+                // Hop onto the main actor to call the @MainActor coordinator,
+                // then relay chunks to the session's stream. Honour the yield
+                // result so a cancelled consumer stops the pull, and cancel
+                // this task on termination so Stop unwinds through here into
+                // the engine (mirrors `stream(from:)`'s own onTermination).
+                let task = Task { @MainActor in
+                    do {
+                        for try await chunk in self.generateMarkingReasoning(request) {
+                            if case .terminated = continuation.yield(chunk) { break }
+                        }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+                continuation.onTermination = { @Sendable _ in task.cancel() }
+            }
+        }
+    }
+
+    /// The current model's engine, run through `start`, with the
+    /// coordinator's bookkeeping around it.
+    private func stream(
+        from start: @escaping @Sendable (any InferenceEngine) -> AsyncThrowingStream<GenerateChunk, Error>
+    ) -> AsyncThrowingStream<GenerateChunk, Error> {
         let pool = self.pool
         let currentID = self.currentModelID
         return AsyncThrowingStream { continuation in
@@ -376,7 +419,7 @@ public final class EngineCoordinator {
                 await pool.beginGenerating(id)
                 defer { Task { await pool.endGenerating(id) } }
                 do {
-                    for try await chunk in engine.generate(request) {
+                    for try await chunk in start(engine) {
                         if let usage = chunk.usage {
                             self.tokensGeneratedTotal += usage.completionTokens
                         }

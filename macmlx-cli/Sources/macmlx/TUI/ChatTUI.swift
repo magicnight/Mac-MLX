@@ -45,21 +45,31 @@ enum ChatTUI {
                 templateKwargs: templateKwargs
             )
 
-            var responseText = ""
-
-            do {
-                let stream = engine.generate(request)
-                for try await chunk in stream {
-                    print(chunk.text, terminator: "")
+            conversationMessages.append(
+                await reply(to: request, engine: engine) { text in
+                    print(text, terminator: "")
                     fflush(stdout)
-                    responseText += chunk.text
-                }
-                print()  // newline after response
-            } catch {
-                print(CLITerm.colourise("\n[Error: \(error.localizedDescription)]", CLITerm.red))
-            }
-
-            conversationMessages.append(ChatMessage(role: .assistant, content: responseText))
+                })
         }
+    }
+
+    /// Stream the model's reply to `request` through `write` and return it as
+    /// the history's next turn, with its reasoning marked so the next request
+    /// can tell it from the answer. A failed reply is shown, and what came before
+    /// the failure is the turn.
+    static func reply(
+        to request: GenerateRequest, engine: any InferenceEngine, write: (String) -> Void
+    ) async -> ChatMessage {
+        var text = ""
+        do {
+            for try await chunk in engine.generateMarkingReasoning(request) {
+                write(chunk.text)
+                text += chunk.text
+            }
+            write("\n")
+        } catch {
+            write(CLITerm.colourise("\n[Error: \(error.localizedDescription)]", CLITerm.red) + "\n")
+        }
+        return ChatMessage(role: .assistant, content: text)
     }
 }
