@@ -165,6 +165,32 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   brings yyjson 0.13.0.
 
 ### Fixed
+- **A reply stopped while the model was thinking is no longer replayed as
+  its answer.** Qwen 3.5, 3.6 and other templates open the `<think>` block in
+  the prompt, so the model's text starts inside it with no tag. The app and
+  `macmlx run` kept that text as it came; a turn cut off by Stop, the token
+  limit or an error before `</think>` then went back to the model as an
+  ordinary answer, and the chat showed it as one. The opening tag is now part
+  of the text from the start, and when the engine replays a turn it hands the
+  reasoning to the template as `reasoning_content` and the rest as the
+  content. This also covers a conversation that moves to a model whose
+  template does not split `</think>` itself, such as Gemma 4, which used to
+  get the whole reasoning as the answer. What this changes in use:
+  - After Stop during thinking, "continue" starts the thinking again: the
+    half-finished reasoning is not sent back.
+  - Copy and Read Aloud take the answer only. A reply with no answer copies
+    its reasoning and cannot be read aloud.
+  - An error during thinking appears below the thinking block, not inside it.
+  - `macmlx run` in a chat prints the opening `<think>`, where it used to
+    print only the closing tag.
+
+  A template that never reads `reasoning_content` (Hunyuan V1 Dense) still
+  gets the text whole. Conversations saved by earlier versions are replayed
+  as before.
+- **A question that mentions `<think>` no longer turns the streamed answer
+  into reasoning.** The server decides whether a stream starts inside a
+  thinking block from the end of the prompt, and took a tag inside the last
+  message for one. Only a prompt that ends with the tag counts now.
 - **Tool-call arguments arrive with the types the tool declared.** Qwen 3.5,
   Qwen 3.6 and Qwen3-Coder write a call's arguments as bare text
   (`<parameter=days>3</parameter>`), and every one of them reached the client

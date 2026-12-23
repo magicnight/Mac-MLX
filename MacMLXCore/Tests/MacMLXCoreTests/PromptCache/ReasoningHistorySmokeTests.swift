@@ -385,6 +385,65 @@ final class ReasoningHistorySmokeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(reused[2], boundaries[1], "turn 3 reuses turn 2's history boundary")
     }
 
+    /// The app's shape: a turn stopped while the model was thinking, kept as
+    /// one marked text, then a new question. The prompt of the next turn has
+    /// the stopped turn without an answer, not its half-finished reasoning as
+    /// one. Prints what the marking costs: it renders the prompt once more,
+    /// here for a conversation of about 30,000 tokens.
+    func testATurnCutOffWhileThinkingIsNotReplayedAsAnAnswer() async throws {
+        let model = try modelDirectory()
+        let engine = try await loadedEngine(model)
+        let loaded = try await HuggingFaceTokenizerLoader().load(from: model.url)
+        let tokenizer = try XCTUnwrap(loaded as? TokenizerBridge)
+        let label = "[reasoning-history] \(model.id) cut off:"
+        XCTAssertTrue(tokenizer.templateReadsReasoning)
+
+        let question = ChatMessage(role: .user, content: "How many primes are there below 100?")
+        func request(_ messages: [ChatMessage], maxTokens: Int) -> GenerateRequest {
+            GenerateRequest(
+                model: model.id, messages: messages,
+                parameters: GenerationParameters(temperature: 0, topP: 1.0, maxTokens: maxTokens, stream: true),
+                templateKwargs: ["enable_thinking": .bool(true)])
+        }
+        func text(_ request: GenerateRequest) async throws -> String {
+            var text = ""
+            for try await chunk in engine.generateMarkingReasoning(request) { text += chunk.text }
+            return text
+        }
+
+        let cutOff = try await text(request([question], maxTokens: 24))
+        print("\(label) turn 1: \(cutOff.debugDescription)")
+        let block = try XCTUnwrap(LeadingThinkBlock(cutOff), "the stopped turn is marked as thinking")
+        XCTAssertFalse(block.isClosed)
+        XCTAssertFalse(block.reasoning.isEmpty)
+
+        let next = ChatMessage(role: .user, content: "Just say hello.")
+        let second = request([question, ChatMessage(role: .assistant, content: cutOff), next], maxTokens: 400)
+        let answer = try await text(second)
+        let prefilled = await engine.lastPromptTokensHash
+        let empty = request([question, ChatMessage(role: .assistant, content: ""), next], maxTokens: 400)
+        let expected = try render(chatInput(empty), tokenizer: tokenizer)
+        XCTAssertEqual(prefilled, expected.hashValue, "the stopped turn is an empty one")
+        XCTAssertFalse(
+            tokenizer.decode(tokenIds: expected, skipSpecialTokens: false).contains(block.reasoning))
+        print("\(label) turn 2: \(answer.debugDescription)")
+
+        let long = request(
+            (1...30).flatMap { n in
+                [
+                    ChatMessage(role: .user, content: "Question \(n)?"),
+                    ChatMessage(role: .assistant, content: "<think>a</think>" + Self.listing("Dir\(n)", count: 30)),
+                ]
+            } + [next], maxTokens: 1)
+        let tokens = try await engine.countPromptTokens(long)
+        for _ in 1...3 {
+            let clock = ContinuousClock()
+            let start = clock.now
+            _ = await engine.promptOpensThinkBlock(long)
+            print("\(label) probe over \(tokens) tokens: \(clock.now - start)")
+        }
+    }
+
     /// The new query with the SSD tier on (the default), under a temporary
     /// root: the earlier boundary snapshots the in-memory tier evicted are
     /// still on disk.
