@@ -185,8 +185,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
     print only the closing tag.
 
   A template that never reads `reasoning_content` (Hunyuan V1 Dense) still
-  gets the text whole. Conversations saved by earlier versions are replayed
-  as before.
+  gets the text whole. Conversations saved by earlier versions are not
+  rewritten. A saved reply without the opening tag is replayed as before; one
+  that begins with it, from a model that writes the tag itself (Mellum 2,
+  GLM-OCR), gets the new treatment.
 - **A question that mentions `<think>` no longer turns the streamed answer
   into reasoning.** The server decides whether a stream starts inside a
   thinking block from the end of the prompt, and took a tag inside the last

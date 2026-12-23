@@ -62,10 +62,18 @@ public enum MessageSegmenter {
             if !before.isEmpty {
                 segments.append(.text(before))
             }
-            let afterOpen = openRange.upperBound
+            var afterOpen = openRange.upperBound
+            // A model can repeat the opener its prompt already gave it (see
+            // `LeadingThinkBlock`).
+            let rest = content[afterOpen...].drop(while: \.isWhitespace)
+            if rest.hasPrefix(openTag) {
+                afterOpen = content.index(rest.startIndex, offsetBy: openTag.count)
+            }
             if let closeRange = content.range(of: closeTag, range: afterOpen..<content.endIndex) {
                 let think = String(content[afterOpen..<closeRange.lowerBound])
-                segments.append(.think(think, isClosed: true))
+                if !think.isEmpty {
+                    segments.append(.think(think, isClosed: true))
+                }
                 cursor = closeRange.upperBound
             } else {
                 // Streaming: open but no close yet. Everything after

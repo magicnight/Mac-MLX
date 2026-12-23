@@ -10,7 +10,7 @@ A thinking model's turn reaches the app as one text: reasoning, `</think>`, answ
 - `macmlx run`: `ChatTUI.run`
 - the MCP tool loop: `ToolCallingSession.runLoop` (the earlier audit missed this one)
 
-The HTTP server does not: it returns `reasoning_content` separately, and `ChatMessage.reasoning` carries it back. The first-party callers never set that field.
+The HTTP server does not: it returns `reasoning_content` separately (except a non-streaming or batched reply cut off while thinking, which has no tag and still comes back as `content`; out of scope here), and `ChatMessage.reasoning` carries it back. The first-party callers never set that field.
 
 I rendered the same history through seven local templates (Python Jinja, not swift-jinja; the tests will repeat it through `TokenizerBridge`). What the model sees for the past turn:
 
@@ -53,7 +53,7 @@ The GUI has a visible form of the second defect: until `</think>` arrives, live 
 
 6. **Copy and Read Aloud use the answer only.** Both take the stored text today, reasoning included, and would now also include the tag. They use the same split as the engine, for assistant turns only; user messages and tool cards are copied whole. If a turn has no answer, Copy falls back to the reasoning and Read Aloud is disabled.
 
-7. **Old conversations are left as they are.** Their turns have no opener, so they replay exactly as today. Guessing from a bare `</think>` would delete the start of any answer that mentions the tag. No file is rewritten.
+7. **Old conversations are left as they are.** Where the template opened the block their turns have no opener, so they replay exactly as today. Turns from a model that writes its own opener (Mellum2, GLM-OCR) are stored with it and get the split in 3. Guessing from a bare `</think>` would delete the start of any answer that mentions the tag. No file is rewritten.
 
 ## Behaviour changes to expect
 

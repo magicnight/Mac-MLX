@@ -396,7 +396,8 @@ final class ReasoningHistorySmokeTests: XCTestCase {
         let loaded = try await HuggingFaceTokenizerLoader().load(from: model.url)
         let tokenizer = try XCTUnwrap(loaded as? TokenizerBridge)
         let label = "[reasoning-history] \(model.id) cut off:"
-        XCTAssertTrue(tokenizer.templateReadsReasoning)
+        let engineReadsReasoning = await engine.loadedTemplateReadsReasoning
+        XCTAssertTrue(engineReadsReasoning, "the load found that the template reads reasoning")
 
         let question = ChatMessage(role: .user, content: "How many primes are there below 100?")
         func request(_ messages: [ChatMessage], maxTokens: Int) -> GenerateRequest {
