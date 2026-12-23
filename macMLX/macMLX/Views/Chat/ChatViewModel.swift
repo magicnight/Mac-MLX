@@ -277,10 +277,15 @@ final class ChatViewModel {
     /// transition to the next most recent (or a fresh empty conversation
     /// if none remain).
     func deleteConversation(_ conversationID: UUID) async {
+        // Stop a reply to the conversation being deleted before its file
+        // goes, and without the save a stop normally does: that save would
+        // write the conversation back.
+        if conversationID == current.id {
+            stopGeneration(saving: false)
+        }
         try? await store.delete(id: conversationID)
 
         if conversationID == current.id {
-            stopGeneration()
             messages = []
             await reloadConversationList()
             // Jump to the next most recent, or new-chat if store is empty.
@@ -424,8 +429,14 @@ final class ChatViewModel {
 
     /// Remove a message by ID. No automatic regeneration.
     func delete(_ messageID: UUID) {
+        let wasStreaming = messages.contains { $0.id == messageID && $0.isGenerating }
         messages.removeAll { $0.id == messageID }
-        persist()
+        if wasStreaming {
+            // The reply has nowhere left to go; stopping saves the chat.
+            stopGeneration()
+        } else {
+            persist()
+        }
     }
 
     /// Copy `text` to the pasteboard. Exposed here so ChatMessageView
@@ -715,7 +726,9 @@ final class ChatViewModel {
 
     // MARK: - Stop
 
-    func stopGeneration() {
+    /// - Parameter saving: `false` only when the conversation is about to be
+    ///   deleted.
+    func stopGeneration(saving: Bool = true) {
         generationTask?.cancel()
         generationTask = nil
         for idx in messages.indices where messages[idx].isGenerating {
@@ -723,7 +736,9 @@ final class ChatViewModel {
         }
         isGenerating = false
         // Persist whatever we got before cancel — not a wasted exchange.
-        persist()
+        if saving {
+            persist()
+        }
     }
 
     // MARK: - New chat

@@ -13,11 +13,29 @@ struct ChatStaleGenerationTests {
 
     private let scratch: URL
     private let engine = ManualStreamEngine()
+    private let store: ConversationStore
 
     init() throws {
         scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("macmlx-chat-stale-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        store = ConversationStore(directory: scratch.appendingPathComponent("conversations", isDirectory: true))
+    }
+
+    /// The saved conversations, read once the chat's fire-and-forget saves
+    /// have had time to land. Use it only to assert that something was NOT
+    /// saved; a save that must happen is polled for instead.
+    private func savedAfterSettling() async throws -> [Conversation] {
+        try await Task.sleep(for: .milliseconds(200))
+        return try await store.list()
+    }
+
+    private func useToolLoop(in chat: ChatViewModel) {
+        let engine = self.engine
+        chat.toolSessionProvider = {
+            ToolCallingSession(
+                generate: { engine.generate($0) }, callTool: { _, _, _ in "" }, toolIndex: ["t": "s"])
+        }
     }
 
     private func chat() async throws -> ChatViewModel {
@@ -30,7 +48,7 @@ struct ChatStaleGenerationTests {
         try #require(coordinator.currentModel?.id == "m")
         return ChatViewModel(
             coordinator: coordinator,
-            store: ConversationStore(directory: scratch.appendingPathComponent("conversations", isDirectory: true)),
+            store: store,
             parameters: ParametersViewModel(store: ModelParametersStore(
                 directory: scratch.appendingPathComponent("params", isDirectory: true))))
     }
@@ -105,11 +123,7 @@ struct ChatStaleGenerationTests {
     @Test
     func regeneratingInTheToolLoopKeepsTheNewReplyRunning() async throws {
         let chat = try await chat()
-        let engine = self.engine
-        chat.toolSessionProvider = {
-            ToolCallingSession(
-                generate: { engine.generate($0) }, callTool: { _, _, _ in "" }, toolIndex: ["t": "s"])
-        }
+        useToolLoop(in: chat)
         let sending = try await startReply("Q", first: "Hi", in: chat)
         let old = try #require(chat.messages.last?.id)
         let regenerating = Task { await chat.regenerate(from: old) }
@@ -122,6 +136,59 @@ struct ChatStaleGenerationTests {
 
         engine.finish()
         await regenerating.value
+        #expect(!chat.isGenerating)
+    }
+
+    /// Deleting the bubble that is being written stops the reply; nothing is
+    /// left to show it in.
+    @Test
+    func deletingTheStreamingBubbleStopsTheReply() async throws {
+        let chat = try await chat()
+        let sending = try await startReply("Q", first: "Hi", in: chat)
+        chat.delete(try #require(chat.messages.last?.id))
+
+        #expect(!chat.isGenerating)
+        #expect(chat.messages.map(\.content) == ["Q"])
+        engine.finish()
+        await sending.value
+    }
+
+    /// The stopped loop ends after the new, empty conversation is in place,
+    /// and must not save that one.
+    @Test
+    func aNewChatInTheToolLoopSavesNoEmptyConversation() async throws {
+        let chat = try await chat()
+        useToolLoop(in: chat)
+        let sending = try await startReply("Q", first: "Hi", in: chat)
+        chat.createNew()
+        await sending.value
+
+        let saved = try await savedAfterSettling()
+        #expect(saved.map { $0.messages.map(\.content) } == [["Q", "Hi"]])
+    }
+
+    @Test
+    func deletingTheOpenConversationDoesNotSaveItAgain() async throws {
+        let chat = try await chat()
+        let sending = try await startReply("Q", first: "Hi", in: chat)
+        engine.finish()
+        await sending.value
+        while try await store.list().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+
+        await chat.deleteConversation(chat.currentConversationID)
+
+        #expect(try await savedAfterSettling().isEmpty)
+        #expect(chat.messages.isEmpty)
+    }
+
+    @Test
+    func deletingTheOpenConversationWhileAReplyStreamsDoesNotSaveIt() async throws {
+        let chat = try await chat()
+        let sending = try await startReply("Q", first: "Hi", in: chat)
+        await chat.deleteConversation(chat.currentConversationID)
+        await sending.value
+
+        #expect(try await savedAfterSettling().isEmpty)
         #expect(!chat.isGenerating)
     }
 }
