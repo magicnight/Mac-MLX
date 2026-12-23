@@ -2,7 +2,7 @@ import Foundation
 
 /// Gives a parsed tool call's text arguments the types the request declared.
 ///
-/// The XML dialects (Qwen 3.5, Qwen4, Qwen3-Coder) write
+/// The XML dialects (Qwen 3.5, Qwen3-Coder) write
 /// `<parameter=days>3</parameter>`, so the parser can only return text, and
 /// `"days": "3"` fails a client that validates against its own schema. A text
 /// whose parameter cannot be a string is read as JSON and replaced when the
@@ -22,7 +22,7 @@ enum ToolArgumentTyping {
 
     static func typed(_ call: ToolCallRequest, tools: [JSONValue]?) -> ToolCallRequest {
         guard let parameters = parameters(ofToolNamed: call.name, in: tools ?? []),
-            case .object(let properties)? = parameters["properties"]
+            case .object(let properties)? = properties(of: parameters)
         else { return call }
         var arguments = call.arguments
         for (name, argument) in call.arguments {
@@ -43,6 +43,16 @@ enum ToolArgumentTyping {
             return parameters
         }
         return nil
+    }
+
+    /// The declared properties, which some generators put behind a reference
+    /// at the root.
+    private static func properties(of parameters: JSONObject) -> JSONValue? {
+        if let properties = parameters["properties"] { return properties }
+        guard case .string(let reference)? = parameters["$ref"],
+            case .object(let target)? = resolve(reference, in: parameters)
+        else { return nil }
+        return target["properties"]
     }
 
     /// Every type the schema admits, or nil when that is not known: it might
@@ -88,15 +98,23 @@ enum ToolArgumentTyping {
         return union
     }
 
-    /// The schema a `#/$defs/Name` pointer names. Any other reference is not
-    /// followed.
+    /// The schema a pointer into this document names, such as `#/$defs/Name`.
+    /// Any other reference is not followed.
     private static func resolve(_ reference: String, in root: JSONObject) -> JSONValue? {
         guard reference.hasPrefix("#/") else { return nil }
         var node = JSONValue.object(root)
         for token in reference.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false) {
             let key = token.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
-            guard case .object(let object) = node, let next = object[key] else { return nil }
-            node = next
+            switch node {
+            case .object(let object):
+                guard let next = object[key] else { return nil }
+                node = next
+            case .array(let list):
+                guard let index = Int(key), list.indices.contains(index) else { return nil }
+                node = list[index]
+            default:
+                return nil
+            }
         }
         return node
     }

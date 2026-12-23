@@ -5,7 +5,7 @@ import enum MLXLMCommon.ToolCallFormat
 
 @testable import MacMLXCore
 
-/// `<parameter=days>3</parameter>` (Qwen 3.5, Qwen4, Qwen3-Coder) says nothing
+/// `<parameter=days>3</parameter>` (Qwen 3.5, Qwen3-Coder) says nothing
 /// about types, so every argument reached the client as a string and a client
 /// that validates against its own schema rejected the call. The declared
 /// schema gives the type.
@@ -109,6 +109,27 @@ struct ToolArgumentTypingTests {
         #expect(try value("null", ##"{"$ref":"#/$defs/Loop"}"##) == .string("null"))
         #expect(try value("1", ##"{"$ref":"#/$defs/Any"}"##) == .string("1"))
         #expect(try value("1", ##"{"$ref":"other.json#/$defs/Level"}"##) == .string("1"))
+    }
+
+    /// Pointers other than `#/$defs/Name`: to a schema met earlier in the
+    /// document, through an array, and from the root itself.
+    @Test
+    func aReferenceMayPointAnywhereInTheDocument() throws {
+        func value(_ parameters: String) throws -> JSONValue? {
+            let tool = try JSONKeyOrder.decode(
+                JSONValue.self,
+                from: Data(#"{"type":"function","function":{"name":"f","parameters":\#(parameters)}}"#.utf8))
+            let call = ToolCallRequest(id: "1", name: "f", arguments: ["p": .string("3")])
+            return ToolArgumentTyping.typed(call, tools: [tool]).arguments["p"]
+        }
+        let first = #""q":{"anyOf":[{"type":"integer"},{"type":"string"}]}"#
+        #expect(try value(##"{"properties":{\##(first),"p":{"$ref":"#/properties/q/anyOf/0"}}}"##) == .int(3))
+        #expect(try value(##"{"properties":{\##(first),"p":{"$ref":"#/properties/q/anyOf/2"}}}"##) == .string("3"))
+        #expect(try value(##"{"properties":{\##(first),"p":{"$ref":"#/properties/q/anyOf/-1"}}}"##) == .string("3"))
+        #expect(
+            try value(##"{"$ref":"#/definitions/X","definitions":{"X":{"properties":{"p":{"type":"integer"}}}}}"##)
+                == .int(3))
+        #expect(try value(##"{"$ref":"#/definitions/X","definitions":{}}"##) == .string("3"))
     }
 
     /// Definitions that multiply at each step, within the depth limit: 10^4

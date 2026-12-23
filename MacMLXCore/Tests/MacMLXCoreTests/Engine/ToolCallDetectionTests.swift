@@ -58,7 +58,7 @@ struct ToolCallDetectionTests {
         let withID = ToolCall(
             function: .init(name: "f", arguments: ["k": MLXLMCommon.JSONValue.int(2)]),
             id: "call_abc")
-        let converted = MLXSwiftEngine.toolCallRequest(from: withID)
+        let converted = MLXSwiftEngine.toolCallRequest(from: withID, tools: nil)
         #expect(converted.id == "call_abc")
         #expect(converted.name == "f")
         #expect(converted.arguments["k"] == .int(2))
@@ -66,7 +66,7 @@ struct ToolCallDetectionTests {
         let noID = ToolCall(
             function: .init(name: "g", arguments: [String: MLXLMCommon.JSONValue]()),
             id: nil)
-        let synthesised = MLXSwiftEngine.toolCallRequest(from: noID)
+        let synthesised = MLXSwiftEngine.toolCallRequest(from: noID, tools: nil)
         #expect(synthesised.id.hasPrefix("call_"))
         #expect(synthesised.name == "g")
     }

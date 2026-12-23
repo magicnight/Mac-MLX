@@ -3129,7 +3129,7 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// `tools`, the request's own specs, type the arguments a dialect carries
     /// as bare text (see `ToolArgumentTyping`). They are not given to the
     /// processor: with them it drops a call to an undeclared name silently.
-    static func toolCallRequest(from call: ToolCall, tools: [JSONValue]? = nil) -> ToolCallRequest {
+    static func toolCallRequest(from call: ToolCall, tools: [JSONValue]?) -> ToolCallRequest {
         let id: String
         if let callID = call.id, !callID.isEmpty {
             id = callID
