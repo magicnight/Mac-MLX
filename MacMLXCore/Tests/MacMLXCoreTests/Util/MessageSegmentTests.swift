@@ -201,6 +201,13 @@ final class MessageSegmentTests: XCTestCase {
     }
 
     func testPromptOpensThinkReopenedAfterClose() {
-        XCTAssertTrue(MessageSegmenter.promptOpensThink("<think>a</think>b<think>c"))
+        XCTAssertTrue(MessageSegmenter.promptOpensThink("<think>a</think>b<think>\n"))
+    }
+
+    /// A question about the tag is not a prompt that opened a block: only
+    /// the generation prompt, which comes last, can do that.
+    func testPromptOpensThinkIgnoresATagInsideAMessage() {
+        XCTAssertFalse(MessageSegmenter.promptOpensThink(
+            "<|turn>user\nWhat does the <think> tag do?<turn|>\n<|turn>model\n"))
     }
 }

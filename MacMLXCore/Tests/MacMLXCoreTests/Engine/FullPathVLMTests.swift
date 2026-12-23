@@ -138,17 +138,17 @@ struct FullPathVLMTests {
             return nil
         }
         let full = try #require(messages(MLXSwiftEngine.userInput(
-            for: plain, isVLM: true, messageGenerator: generator, logsDroppedInputs: false)))
+            for: plain, isVLM: true, messageGenerator: generator, templateReadsReasoning: true, logsDroppedInputs: false)))
         #expect(full.first?["content"] as? String == "Hi.")
         let withReasoning = try #require(messages(MLXSwiftEngine.userInput(
-            for: reasoned, isVLM: true, messageGenerator: generator, logsDroppedInputs: false)))
+            for: reasoned, isVLM: true, messageGenerator: generator, templateReadsReasoning: true, logsDroppedInputs: false)))
         #expect(withReasoning[1]["reasoning_content"] as? String == "Greet back.")
         let probe = MLXSwiftEngine.userInput(
-            for: plain, isVLM: false, messageGenerator: generator, rendersThroughGenerator: true,
+            for: plain, isVLM: false, messageGenerator: generator, templateReadsReasoning: true, rendersThroughGenerator: true,
             logsDroppedInputs: false)
         #expect(messages(probe) != nil, "a caller that drops the images still renders through it")
         let llm = MLXSwiftEngine.userInput(
-            for: plain, isVLM: false, messageGenerator: DefaultMessageGenerator(), logsDroppedInputs: false)
+            for: plain, isVLM: false, messageGenerator: DefaultMessageGenerator(), templateReadsReasoning: true, logsDroppedInputs: false)
         #expect(messages(llm) == nil, "an LLM without reasoning keeps `.chat`")
     }
 

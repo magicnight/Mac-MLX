@@ -48,7 +48,7 @@ struct TokenizerBridgeToolKeyOrderTests {
             tools: tools)
         let generator = DefaultMessageGenerator()
         let input = MLXSwiftEngine.userInput(
-            for: request, isVLM: false, messageGenerator: generator, logsDroppedInputs: false)
+            for: request, isVLM: false, messageGenerator: generator, templateReadsReasoning: true, logsDroppedInputs: false)
         let ids = try tokenizer.applyChatTemplate(
             messages: generator.generate(from: input), tools: input.tools, additionalContext: input.additionalContext)
         return tokenizer.decode(tokenIds: ids, skipSpecialTokens: false)

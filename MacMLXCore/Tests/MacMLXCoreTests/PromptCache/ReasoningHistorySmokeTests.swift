@@ -203,7 +203,7 @@ final class ReasoningHistorySmokeTests: XCTestCase {
     /// The engine's builder, as generation calls it on an LLM.
     private func engineInput(_ request: GenerateRequest) -> UserInput {
         MLXSwiftEngine.userInput(
-            for: request, isVLM: false, messageGenerator: DefaultMessageGenerator(), logsDroppedInputs: false)
+            for: request, isVLM: false, messageGenerator: DefaultMessageGenerator(), templateReadsReasoning: true, logsDroppedInputs: false)
     }
 
     /// The `.chat` input the engine built before reasoning was rendered,
