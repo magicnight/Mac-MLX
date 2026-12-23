@@ -1893,7 +1893,7 @@ public actor MLXSwiftEngine: InferenceEngine {
                 sampling: params,
                 modelID: loadedModelSnapshot.id,
                 modelFingerprint: loadedModelFingerprint,
-                hasTools: request.tools?.isEmpty == false,
+                tools: request.tools,
                 numDraftTokens: request.numDraftTokens,
                 responseFormat: request.responseFormat,
                 fullPath: fullPath,
@@ -2049,7 +2049,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         sampling: GenerationParameters,
         modelID: String,
         modelFingerprint: String?,
-        hasTools: Bool,
+        tools: [JSONValue]?,
         numDraftTokens: Int?,
         responseFormat: ResponseFormat?,
         fullPath: FullPathVLM? = nil,
@@ -2170,7 +2170,7 @@ public actor MLXSwiftEngine: InferenceEngine {
                     draftContainer: draftContainer,
                     generateParams: generateParams,
                     numDraftTokens: numDraftTokens,
-                    hasTools: hasTools,
+                    tools: tools,
                     fullPath: fullPath,
                     into: continuation
                 )
@@ -2482,7 +2482,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         // plain non-tool chat, would have `{...}`-shaped content silently
         // stripped and misreported as `finish_reason: tool_calls`).
         let toolProcessor = Self.makeToolProcessor(
-            format: setup.toolCallFormat, hasTools: hasTools,
+            format: setup.toolCallFormat, hasTools: tools?.isEmpty == false,
             hasResponseFormat: responseFormat != nil)
 
         var detokenizer = NaiveStreamingDetokenizer(tokenizer: tokenizer)
@@ -2599,7 +2599,7 @@ public actor MLXSwiftEngine: InferenceEngine {
             // `drainToolCalls()` is internal to MLXLMCommon; the equivalent
             // public `toolCalls` property holds every parsed call after EOS,
             // and the processor is discarded here so there's nothing to drain.
-            drainedToolCalls = toolProcessor.toolCalls.map { Self.toolCallRequest(from: $0) }
+            drainedToolCalls = toolProcessor.toolCalls.map { Self.toolCallRequest(from: $0, tools: tools) }
         }
 
         // Save the post-generation cache under the extended key. The same
@@ -2717,7 +2717,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         draftContainer: ModelContainer,
         generateParams: GenerateParameters,
         numDraftTokens: Int?,
-        hasTools: Bool,
+        tools: [JSONValue]?,
         fullPath: FullPathVLM?,
         into continuation: AsyncThrowingStream<GenerateChunk, Error>.Continuation
     ) async throws {
@@ -2816,7 +2816,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         // only ever reached with no response_format (constrained output disables
         // speculation upstream), so `hasResponseFormat` is always false here.
         let toolProcessor = Self.makeToolProcessor(
-            format: setup.toolCallFormat, hasTools: hasTools, hasResponseFormat: false)
+            format: setup.toolCallFormat, hasTools: tools?.isEmpty == false, hasResponseFormat: false)
 
         var detokenizer = NaiveStreamingDetokenizer(tokenizer: targetTokenizer)
         var completionInfo: GenerateCompletionInfo?
@@ -2869,7 +2869,7 @@ public actor MLXSwiftEngine: InferenceEngine {
             if let residual = toolProcessor.processEOS(returnBufferedText: true), !residual.isEmpty {
                 continuation.yield(GenerateChunk(text: residual))
             }
-            drainedToolCalls = toolProcessor.toolCalls.map { Self.toolCallRequest(from: $0) }
+            drainedToolCalls = toolProcessor.toolCalls.map { Self.toolCallRequest(from: $0, tools: tools) }
         }
 
         // Telemetry: pass through accepted/proposed counts when mlx-swift-lm
@@ -3126,7 +3126,10 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// Convert an upstream parsed `ToolCall` into macMLX's `ToolCallRequest`.
     /// `ToolCallProcessor` normalises every drained call to a non-empty id, but
     /// we synthesise `call_<uuid>` defensively if one is ever missing.
-    static func toolCallRequest(from call: ToolCall) -> ToolCallRequest {
+    /// `tools`, the request's own specs, type the arguments a dialect carries
+    /// as bare text (see `ToolArgumentTyping`). They are not given to the
+    /// processor: with them it drops a call to an undeclared name silently.
+    static func toolCallRequest(from call: ToolCall, tools: [JSONValue]? = nil) -> ToolCallRequest {
         let id: String
         if let callID = call.id, !callID.isEmpty {
             id = callID
@@ -3134,7 +3137,8 @@ public actor MLXSwiftEngine: InferenceEngine {
             id = "call_\(UUID().uuidString)"
         }
         let arguments = call.function.arguments.mapValues { ToolValueBridge.jsonValue(from: $0) }
-        return ToolCallRequest(id: id, name: call.function.name, arguments: arguments)
+        return ToolArgumentTyping.typed(
+            ToolCallRequest(id: id, name: call.function.name, arguments: arguments), tools: tools)
     }
 
     /// Convert a macMLX `ToolCallRequest` back into an upstream `ToolCall` so the
@@ -3190,7 +3194,8 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// model or Metal.
     static func processToolCallStream(
         format: ToolCallFormat,
-        pieces: [String]
+        pieces: [String],
+        tools: [JSONValue]? = nil
     ) -> (display: String, toolCalls: [ToolCallRequest]) {
         let processor = ToolCallProcessor(format: format)
         var display = ""
@@ -3204,7 +3209,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         }
         // `toolCalls` (public) mirrors the internal `drainToolCalls()` for a
         // one-shot read; see `runLLMGeneration`.
-        let calls = processor.toolCalls.map { toolCallRequest(from: $0) }
+        let calls = processor.toolCalls.map { toolCallRequest(from: $0, tools: tools) }
         return (display, calls)
     }
 }

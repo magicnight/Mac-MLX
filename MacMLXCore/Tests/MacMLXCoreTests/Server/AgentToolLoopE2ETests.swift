@@ -235,4 +235,67 @@ final class AgentToolLoopE2ETests: XCTestCase {
             referencesResult(aggregate),
             "round 2 answer did not reference the tool result (22 / sunny): \(aggregate)")
     }
+
+    // MARK: - Declared argument types
+
+    /// A call's arguments arrive with the types the tool's schema declares, in
+    /// both protocols. This only means something for a model whose dialect
+    /// carries arguments as text, such as Qwen 3.5; the default model writes
+    /// JSON.
+    func testToolArgumentsHaveTheirDeclaredTypes() async throws {
+        let (modelID, directory) = try gateAndResolveModel()
+        let (server, port) = try await startServer(modelID: modelID, directory: directory)
+        defer { Task { await server.stop() } }
+
+        let schema: [String: Any] = [
+            "type": "object",
+            "properties": [
+                "postal_code": ["type": "string", "description": "Postal code"],
+                "days": ["type": "integer", "description": "Number of days"],
+                "hourly": ["type": "boolean", "description": "Whether to include hourly data"],
+            ],
+            "required": ["postal_code", "days", "hourly"],
+        ]
+        let description = "Get the weather forecast for a postal code."
+        let messages: [[String: Any]] = [[
+            "role": "user",
+            "content": "Call get_forecast for postal code 75001, for 3 days, with hourly data.",
+        ]]
+
+        func assertTyped(_ arguments: [String: Any], _ surface: String) {
+            print("TYPED_ARGUMENTS \(surface) \(arguments)")
+            XCTAssertEqual(arguments["postal_code"] as? String, "75001", surface)
+            XCTAssertEqual(arguments["days"] as? Int, 3, surface)
+            // `as? Bool` also accepts the number 1.
+            XCTAssertTrue(arguments["hourly"] as AnyObject === kCFBooleanTrue, surface)
+        }
+
+        let message = try await postJSON(port: port, path: "/v1/messages", body: [
+            "model": modelID,
+            "messages": messages,
+            "thinking": ["type": "disabled"],
+            "tools": [["name": "get_forecast", "description": description, "input_schema": schema]],
+            "temperature": 0,
+            "max_tokens": 512,
+        ])
+        let blocks = try XCTUnwrap(message["content"] as? [[String: Any]])
+        let toolUse = try XCTUnwrap(blocks.first { $0["type"] as? String == "tool_use" }, "\(blocks)")
+        assertTyped(try XCTUnwrap(toolUse["input"] as? [String: Any]), "anthropic")
+
+        let chat = try await postJSON(port: port, path: "/v1/chat/completions", body: [
+            "model": modelID,
+            "messages": messages,
+            "tools": [[
+                "type": "function",
+                "function": ["name": "get_forecast", "description": description, "parameters": schema],
+            ]],
+            "temperature": 0,
+            "max_tokens": 1024,
+        ])
+        let reply = try XCTUnwrap((chat["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])
+        let calls = try XCTUnwrap(reply["tool_calls"] as? [[String: Any]], "\(reply)")
+        let text = try XCTUnwrap((calls.first?["function"] as? [String: Any])?["arguments"] as? String)
+        assertTyped(
+            try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]), "openai")
+    }
 }
