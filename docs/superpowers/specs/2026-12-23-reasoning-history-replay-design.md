@@ -1,6 +1,6 @@
 # Replaying a chat's past reasoning as reasoning — design
 
-Status: draft for approval, 2026-12-23. Scope: the GUI chat, `macmlx run`, the in-app MCP tool loop, and the engine's prompt construction. The HTTP endpoints' responses do not change.
+Status: approved and implemented, 2026-12-23. Scope: the GUI chat, `macmlx run`, the in-app MCP tool loop, and the engine's prompt construction. The HTTP endpoints' responses do not change.
 
 ## Why
 
