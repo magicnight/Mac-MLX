@@ -165,6 +165,18 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   brings yyjson 0.13.0.
 
 ### Fixed
+- **Tool-call arguments arrive with the types the tool declared.** Qwen 3.5,
+  Qwen 3.6 and Qwen3-Coder write a call's arguments as bare text
+  (`<parameter=days>3</parameter>`), and every one of them reached the client
+  as a string: `"days": "3"`, `"hourly": "True"`. A client that validates
+  against its own schema rejected the call. An argument whose schema rules a
+  string out is now read as JSON and sent as the declared integer, number,
+  boolean, array, object or null, on every API and in the MCP tool loop.
+  Schemas that use `anyOf`, `oneOf`, `allOf`, `enum`, `const` or a local
+  `$ref` (what Pydantic generates) are followed. An argument that may be a
+  string stays one, so a postal code `75001` declared as a string is not
+  turned into a number, and a value that does not match its declared type is
+  passed on as the model wrote it.
 - **The server removes the temp files it decodes request images into.** Each
   base64 image sent to `/v1/chat/completions`, `/v1/messages`,
   `/v1/messages/count_tokens` or `/v1/responses` is written to a temp file

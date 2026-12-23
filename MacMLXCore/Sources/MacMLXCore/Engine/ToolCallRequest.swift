@@ -8,7 +8,7 @@
 // an `MLXLMCommon` import, so they remain plain `Codable` values the server,
 // GUI, and on-disk conversation store can move around without linking the
 // inference engine. The engine converts upstream ⇄ macMLX at its boundary
-// (`MLXSwiftEngine.toolCallRequest(from:)` / `upstreamToolCall(from:)`).
+// (`MLXSwiftEngine.toolCallRequest(from:tools:)` / `upstreamToolCall(from:)`).
 
 import Foundation
 
