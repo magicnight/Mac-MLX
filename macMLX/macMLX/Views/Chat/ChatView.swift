@@ -295,10 +295,11 @@ private struct ChatContent: View {
     }
 
     private func speak(_ message: UIChatMessage) {
+        guard let text = message.spokenText else { return }
         Task { @MainActor in
             await appState.speechPlayback.toggle(
                 messageID: message.id,
-                text: message.content,
+                text: text,
                 modelID: ttsModelID,
                 voice: appState.currentSettings.ttsVoice
             )
@@ -394,7 +395,7 @@ private struct ChatContent: View {
                         let messageCopy = message
                         ChatMessageView(
                             message: message,
-                            onCopy: { viewModel.copyToPasteboard(messageCopy.content) },
+                            onCopy: { viewModel.copyToPasteboard(messageCopy.copyText) },
                             onEdit: (message.role == .user && message.toolActivity == nil)
                                 ? { viewModel.startEdit(messageCopy) }
                                 : nil,
@@ -409,10 +410,12 @@ private struct ChatContent: View {
                             onTruncate: { viewModel.truncateAfter(messageCopy.id) },
                             // Only finished assistant prose is speakable: a
                             // still-streaming bubble would be read aloud
-                            // half-written, and tool rows are JSON.
+                            // half-written, and tool rows are JSON. A turn
+                            // cut off while thinking has nothing to read.
                             onSpeak: (message.role == .assistant
                                       && message.toolActivity == nil
                                       && !message.isGenerating
+                                      && message.spokenText != nil
                                       && ttsModelID != nil)
                                 ? { speak(messageCopy) }
                                 : nil,

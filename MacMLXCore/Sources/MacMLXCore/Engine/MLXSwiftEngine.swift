@@ -67,17 +67,19 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// dictionaries itself when history carries reasoning.
     private enum LoadedSupport {
         case none
-        case llm(ModelContainer, messageGenerator: any MessageGenerator)
+        case llm(ModelContainer, messageGenerator: any MessageGenerator, readsReasoning: Bool)
         /// `fullPath` is non-nil when the VLM runs on the text generation
         /// path (see ``FullPathVLM``), with the generator the engine renders
         /// its prompts with (``FullPathMessageGenerator`` unless the
         /// configuration names one).
-        case vlm(ModelContainer, fullPath: (FullPathVLM, messageGenerator: any MessageGenerator)?)
+        case vlm(
+            ModelContainer,
+            fullPath: (FullPathVLM, messageGenerator: any MessageGenerator, readsReasoning: Bool)?)
 
         var container: ModelContainer? {
             switch self {
             case .none: return nil
-            case .llm(let c, _): return c
+            case .llm(let c, _, _): return c
             case .vlm(let c, _): return c
             }
         }
@@ -86,9 +88,20 @@ public actor MLXSwiftEngine: InferenceEngine {
         /// other VLM or nothing loaded.
         var messageGenerator: (any MessageGenerator)? {
             switch self {
-            case .llm(_, let generator): return generator
+            case .llm(_, let generator, _): return generator
             case .vlm(_, let fullPath): return fullPath?.messageGenerator
             case .none: return nil
+            }
+        }
+
+        /// Whether the template reads a turn's reasoning apart from its
+        /// content (``ChatTemplateReasoning``). False for a VLM without a
+        /// full path, which has no way to pass it.
+        var templateReadsReasoning: Bool {
+            switch self {
+            case .llm(_, _, let reads): return reads
+            case .vlm(_, let fullPath): return fullPath?.readsReasoning ?? false
+            case .none: return false
             }
         }
 
@@ -111,9 +124,13 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// and for no model), for the batched path's prompt build, which lives in
     /// another file. A VLM never batches.
     var loadedLLMMessageGenerator: (any MessageGenerator)? {
-        if case .llm(_, let generator) = loadedSupport { return generator }
+        if case .llm(_, let generator, _) = loadedSupport { return generator }
         return nil
     }
+
+    /// Whether the resident model's template reads replayed reasoning, for
+    /// the batched path's prompt build.
+    var loadedTemplateReadsReasoning: Bool { loadedSupport.templateReadsReasoning }
 
     /// Test seam: load a VLM of a family ``FullPathVLM`` knows on the full
     /// path even when the family is not in ``FullPathVLM/servedFamilies``
@@ -252,9 +269,9 @@ public actor MLXSwiftEngine: InferenceEngine {
     ) {
         loadedSupport = container.map { container in
             if let fullPath {
-                return .vlm(container, fullPath: (fullPath, fullPath.messageGenerator))
+                return .vlm(container, fullPath: (fullPath, fullPath.messageGenerator, readsReasoning: false))
             }
-            return .llm(container, messageGenerator: DefaultMessageGenerator())
+            return .llm(container, messageGenerator: DefaultMessageGenerator(), readsReasoning: false)
         } ?? .none
         draftContainer = draft
         loadedDraftModelID = draft == nil ? nil : "\(model.id)-draft"
@@ -511,6 +528,13 @@ public actor MLXSwiftEngine: InferenceEngine {
         )
     }
 
+    /// What the loader found out about `container`'s chat template.
+    private static func templateReadsReasoning(_ container: ModelContainer) async -> Bool {
+        await container.perform { context in
+            (context.tokenizer as? TokenizerBridge)?.templateReadsReasoning ?? false
+        }
+    }
+
     // MARK: InferenceEngine
 
     /// Refuses a model whose weights cannot fit this machine, unless the
@@ -588,7 +612,9 @@ public actor MLXSwiftEngine: InferenceEngine {
                         ?? (context.model as? LLMModel)?.messageGenerator(tokenizer: context.tokenizer)
                         ?? DefaultMessageGenerator()
                 }
-                support = .llm(container, messageGenerator: messageGenerator)
+                support = .llm(
+                    container, messageGenerator: messageGenerator,
+                    readsReasoning: await Self.templateReadsReasoning(container))
 
             case .mlxVLM:
                 let container = try await VLMModelFactory.shared.loadContainer(
@@ -619,7 +645,9 @@ public actor MLXSwiftEngine: InferenceEngine {
                     }
                     support = .vlm(
                         container,
-                        fullPath: (fullPath, configured ?? fullPath.messageGenerator))
+                        fullPath: (
+                            fullPath, configured ?? fullPath.messageGenerator,
+                            readsReasoning: await Self.templateReadsReasoning(container)))
                 } else {
                     support = .vlm(container, fullPath: nil)
                 }
@@ -660,7 +688,7 @@ public actor MLXSwiftEngine: InferenceEngine {
             // the container's serial mutex is free (the drive loop later holds it for
             // whole cohorts). A VLM never batches, so clear the state for it.
             switch support {
-            case .llm(let container, _):
+            case .llm(let container, _, _):
                 await refreshBatchServingCoverage(container: container)
             case .vlm, .none:
                 clearBatchServingState()
@@ -1268,6 +1296,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         do {
             let lmInput = try await container.prepare(input: Self.userInput(
                 for: request, isVLM: false, messageGenerator: support.messageGenerator,
+                templateReadsReasoning: support.templateReadsReasoning,
                 rendersThroughGenerator: support.fullPath != nil, logsDroppedInputs: false))
             let ids = lmInput.text.tokens.asArray(Int32.self).suffix(Self.thinkProbeTailTokens).map(Int.init)
             let text = await container.decode(tokenIds: ids)
@@ -1281,10 +1310,8 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// `<think>` a model continues is opened by the generation prompt, its
     /// last few tokens (Qwen3's `<|im_start|>assistant\n<think>\n`; with
     /// thinking off, `<think>\n\n</think>\n\n` closes it there too), so
-    /// a tail this long holds the last tag, without decoding a long agent
-    /// prompt whole on every request. A block opened earlier and left open
-    /// for longer than this would be missed; no chat template we know of
-    /// renders one.
+    /// a tail this long holds it, without decoding a long agent prompt whole
+    /// on every request.
     static let thinkProbeTailTokens = 64
 
     /// How many tokens `request`'s prompt renders to: the `UserInput`
@@ -1302,7 +1329,8 @@ public actor MLXSwiftEngine: InferenceEngine {
         beginGenerationRun()
         defer { endGenerationRun() }
         let lmInput = try await container.prepare(input: Self.userInput(
-            for: request, isVLM: support.isVLM, messageGenerator: support.messageGenerator))
+            for: request, isVLM: support.isVLM, messageGenerator: support.messageGenerator,
+            templateReadsReasoning: support.templateReadsReasoning))
         return lmInput.text.tokens.size
     }
 
@@ -1325,6 +1353,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         defer { endGenerationRun() }
         let prepared = try await container.prepare(input: Self.userInput(
             for: request, isVLM: support.isVLM, messageGenerator: support.messageGenerator,
+            templateReadsReasoning: support.templateReadsReasoning,
             logsDroppedInputs: false))
         let fullPath = support.fullPath
         let input = NonSendableBox(fullPath == nil ? prepared : FullPathVLM.textOnlyInput(prepared))
@@ -1385,6 +1414,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         for request: GenerateRequest,
         isVLM: Bool,
         messageGenerator: (any MessageGenerator)?,
+        templateReadsReasoning: Bool,
         rendersThroughGenerator: Bool? = nil,
         logsDroppedInputs: Bool = true
     ) -> UserInput {
@@ -1394,7 +1424,9 @@ public actor MLXSwiftEngine: InferenceEngine {
         // the right position when it builds the prompt. For LLM models we
         // drop attachments with a debug-level warning so `[image attached]`
         // stub strings don't sneak into the chat template.
-        let chatMessages: [Chat.Message] = request.allMessages.map { msg in
+        let allMessages = separatingLeadingReasoning(
+            request.allMessages, passesReasoning: messageGenerator != nil && templateReadsReasoning)
+        let chatMessages: [Chat.Message] = allMessages.map { msg in
             let images: [UserInput.Image]
             if isVLM {
                 images = msg.images.map { .url($0.fileURL) }
@@ -1435,7 +1467,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         let additionalContext = Self.templateContext(kwargs: request.templateKwargs, tools: request.tools)
         let chatInput = UserInput(chat: chatMessages, tools: toolSpecs, additionalContext: additionalContext)
 
-        let assistantReasoning = request.allMessages.filter { $0.role == .assistant }.map(\.reasoning)
+        let assistantReasoning = allMessages.filter { $0.role == .assistant }.map(\.reasoning)
         let hasReasoning = assistantReasoning.contains(where: { $0?.isEmpty == false })
         // A replayed tool call with a null argument: the generators render it
         // as `NSNull`, which the template cannot read (see
@@ -1479,6 +1511,29 @@ public actor MLXSwiftEngine: InferenceEngine {
             if rendersThroughGenerator || hasNullToolArgument { return rendered(messages) }
         }
         return chatInput
+    }
+
+    /// `messages` with the `<think>` block an assistant turn's text begins
+    /// with (``LeadingThinkBlock``; the app and `macmlx run` keep turns that
+    /// way) moved to its `reasoning`, so the template gets the answer as
+    /// content and unfinished reasoning is never taken for one. A turn that
+    /// came with its reasoning apart is left alone.
+    ///
+    /// Without `passesReasoning` (the template does not read reasoning, or
+    /// the load cannot hand it over) moving it would lose it, which matters
+    /// in a tool loop: the text stays, and only a block that was cut off is
+    /// closed.
+    static func separatingLeadingReasoning(_ messages: [ChatMessage], passesReasoning: Bool) -> [ChatMessage] {
+        messages.map { message in
+            guard message.role == .assistant, message.reasoning?.isEmpty != false,
+                  let block = LeadingThinkBlock(message.content)
+            else { return message }
+            return ChatMessage(
+                id: message.id, role: message.role,
+                content: passesReasoning ? block.answer : LeadingThinkBlock.closingIfOpen(message.content),
+                images: message.images, toolCallID: message.toolCallID, toolCalls: message.toolCalls,
+                reasoning: passesReasoning ? block.reasoning : message.reasoning)
+        }
     }
 
     /// `messages` — a message generator's dictionaries — with every `NSNull`
@@ -1801,7 +1856,9 @@ public actor MLXSwiftEngine: InferenceEngine {
 
         let generateParams = params.mlxGenerateParameters
 
-        let userInput = Self.userInput(for: request, isVLM: isVLM, messageGenerator: support.messageGenerator)
+        let userInput = Self.userInput(
+            for: request, isVLM: isVLM, messageGenerator: support.messageGenerator,
+            templateReadsReasoning: support.templateReadsReasoning)
 
         status = .generating
 
@@ -1886,6 +1943,7 @@ public actor MLXSwiftEngine: InferenceEngine {
                 // The first build already logged anything it dropped.
                 historyInput: Self.userInput(
                     for: request, isVLM: false, messageGenerator: support.messageGenerator,
+                    templateReadsReasoning: support.templateReadsReasoning,
                     logsDroppedInputs: false),
                 historyGenerator: support.messageGenerator ?? DefaultMessageGenerator(),
                 container: container,

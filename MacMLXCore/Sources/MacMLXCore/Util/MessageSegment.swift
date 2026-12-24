@@ -62,10 +62,18 @@ public enum MessageSegmenter {
             if !before.isEmpty {
                 segments.append(.text(before))
             }
-            let afterOpen = openRange.upperBound
+            var afterOpen = openRange.upperBound
+            // A model can repeat the opener its prompt already gave it (see
+            // `LeadingThinkBlock`).
+            let rest = content[afterOpen...].drop(while: \.isWhitespace)
+            if rest.hasPrefix(openTag) {
+                afterOpen = content.index(rest.startIndex, offsetBy: openTag.count)
+            }
             if let closeRange = content.range(of: closeTag, range: afterOpen..<content.endIndex) {
                 let think = String(content[afterOpen..<closeRange.lowerBound])
-                segments.append(.think(think, isClosed: true))
+                if !think.isEmpty {
+                    segments.append(.think(think, isClosed: true))
+                }
                 cursor = closeRange.upperBound
             } else {
                 // Streaming: open but no close yet. Everything after
@@ -112,18 +120,17 @@ public enum MessageSegmenter {
         return (reasoning.isEmpty ? nil : reasoning, answer)
     }
 
-    /// Whether `promptText` (a rendered chat-template prompt) ends inside
-    /// an unclosed `<think>` block — the last `<think>` has no following
-    /// `</think>`. qwen3's template injects exactly this, so the model's
-    /// first generated token is reasoning even though the opening tag
-    /// never appears in the output stream. Used to seed
-    /// `ReasoningStreamSplitter` for streaming responses.
+    /// Whether `promptText` (a rendered chat-template prompt) ends by
+    /// opening a `<think>` block: the tag is the last thing in it, trailing
+    /// whitespace aside. qwen3's template injects exactly this, so the
+    /// model's first generated token is reasoning even though the opening
+    /// tag never appears in the output stream. A `<think>` further back is
+    /// text of the conversation, such as a question about the tag. Used to
+    /// seed `ReasoningStreamSplitter` for streaming responses, and to mark
+    /// the reasoning in a chat turn's text.
     public static func promptOpensThink(_ promptText: String) -> Bool {
-        guard let lastOpen = promptText.range(of: openTag, options: .backwards)?.lowerBound
-        else { return false }
-        guard let lastClose = promptText.range(of: closeTag, options: .backwards)?.lowerBound
-        else { return true }
-        return lastOpen > lastClose
+        let end = promptText.lastIndex { !$0.isWhitespace }.map(promptText.index(after:))
+        return promptText[..<(end ?? promptText.startIndex)].hasSuffix(openTag)
     }
 }
 

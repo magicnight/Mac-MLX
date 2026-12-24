@@ -148,7 +148,9 @@ extension MLXSwiftEngine: BatchGenerationServing {
         // real error cleanly.
         let promptTokens: [Int]
         do {
-            let userInput = batchServingUserInput(from: request, messageGenerator: loadedLLMMessageGenerator)
+            let userInput = batchServingUserInput(
+                from: request, messageGenerator: loadedLLMMessageGenerator,
+                templateReadsReasoning: loadedTemplateReadsReasoning)
             promptTokens = try await admissionProcessor.prepare(userInput)
         } catch {
             return nil
@@ -339,8 +341,11 @@ extension MLXSwiftEngine: BatchGenerationServing {
     /// `processor.prepare(input:)` without a data-race diagnostic.
     private nonisolated func batchServingUserInput(
         from request: GenerateRequest,
-        messageGenerator: (any MessageGenerator)?
+        messageGenerator: (any MessageGenerator)?,
+        templateReadsReasoning: Bool
     ) -> UserInput {
-        Self.userInput(for: request, isVLM: false, messageGenerator: messageGenerator, logsDroppedInputs: false)
+        Self.userInput(
+            for: request, isVLM: false, messageGenerator: messageGenerator,
+            templateReadsReasoning: templateReadsReasoning, logsDroppedInputs: false)
     }
 }

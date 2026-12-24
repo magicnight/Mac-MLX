@@ -102,7 +102,7 @@ struct ReasoningInjectionTests {
     @Test
     func reasoningBuildsTheGeneratorsMessagesWithToolsAndKwargs() throws {
         let input = MLXSwiftEngine.userInput(
-            for: request(conversation), isVLM: false, messageGenerator: NoSystemMessageGenerator(),
+            for: request(conversation), isVLM: false, messageGenerator: NoSystemMessageGenerator(), templateReadsReasoning: true,
             logsDroppedInputs: false)
         let messages = try dicts(input)
         #expect(roles(messages) == ["user", "assistant", "tool", "assistant"])
@@ -125,7 +125,7 @@ struct ReasoningInjectionTests {
             ],
             templateKwargs: ["source_lang_code": .string("de"), "target_lang_code": .string("en")])
         let input = MLXSwiftEngine.userInput(
-            for: translate, isVLM: false, messageGenerator: TranslateGemma3MessageGenerator(), logsDroppedInputs: false)
+            for: translate, isVLM: false, messageGenerator: TranslateGemma3MessageGenerator(), templateReadsReasoning: true, logsDroppedInputs: false)
         let messages = try dicts(input)
         #expect(roles(messages) == ["user", "assistant", "user"])
         let parts = try #require(messages[0]["content"] as? [[String: any Sendable]])
@@ -140,7 +140,7 @@ struct ReasoningInjectionTests {
             ChatMessage(id: $0.id, role: $0.role, content: $0.content, toolCallID: $0.toolCallID, toolCalls: $0.toolCalls)
         }
         let input = MLXSwiftEngine.userInput(
-            for: request(plain), isVLM: false, messageGenerator: DefaultMessageGenerator(), logsDroppedInputs: false)
+            for: request(plain), isVLM: false, messageGenerator: DefaultMessageGenerator(), templateReadsReasoning: true, logsDroppedInputs: false)
         guard case .chat(let messages) = input.prompt else {
             Issue.record("expected a .chat prompt")
             return
@@ -160,7 +160,7 @@ struct ReasoningInjectionTests {
         var messages = conversation
         messages[0] = ChatMessage(role: .user, content: "What is this?", images: [image, image])
         let input = MLXSwiftEngine.userInput(
-            for: request(messages), isVLM: true, messageGenerator: Gemma4MessageGenerator(),
+            for: request(messages), isVLM: true, messageGenerator: Gemma4MessageGenerator(), templateReadsReasoning: true,
             logsDroppedInputs: false)
         let dictionaries = try dicts(input)
         #expect(reasoning(dictionaries).contains("Run ls."))
@@ -172,7 +172,7 @@ struct ReasoningInjectionTests {
     @Test
     func withoutAGeneratorTheInputIsChat() {
         let input = MLXSwiftEngine.userInput(
-            for: request(conversation), isVLM: true, messageGenerator: nil, logsDroppedInputs: false)
+            for: request(conversation), isVLM: true, messageGenerator: nil, templateReadsReasoning: true, logsDroppedInputs: false)
         guard case .chat = input.prompt else {
             Issue.record("expected a .chat prompt")
             return

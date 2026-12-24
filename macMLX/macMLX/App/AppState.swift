@@ -363,33 +363,12 @@ public final class AppState {
     /// Build a `ToolCallingSession` configured for the current MCP setup, or
     /// nil when no servers are connected (tools feature inactive → callers use
     /// the plain generation path). The session injects the coordinator's
-    /// `generate` as the model-turn driver (bridged onto the main actor) and
-    /// the live pool for tool dispatch. MacMLXCore stays free of app imports —
+    /// `toolLoopGenerator` as the model-turn driver and the live pool for tool
+    /// dispatch. MacMLXCore stays free of app imports —
     /// only the closure crosses the boundary.
     func makeToolCallingSession() -> ToolCallingSession? {
         guard let pool = mcpPool, !mcpToolIndex.isEmpty else { return nil }
-        let coordinator = self.coordinator
-        let generate: @Sendable (GenerateRequest) -> AsyncThrowingStream<GenerateChunk, Error> = { request in
-            AsyncThrowingStream { continuation in
-                // Hop onto the main actor to call the @MainActor coordinator,
-                // then relay chunks to the session's stream. Honour the yield
-                // result so a cancelled consumer stops the pull, and cancel
-                // this task on termination so Stop unwinds through here into
-                // the engine (mirrors the coordinator's own onTermination).
-                let task = Task { @MainActor in
-                    do {
-                        for try await chunk in coordinator.generate(request) {
-                            if case .terminated = continuation.yield(chunk) { break }
-                        }
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { @Sendable _ in task.cancel() }
-            }
-        }
-        return ToolCallingSession(generate: generate, pool: pool, toolIndex: mcpToolIndex)
+        return ToolCallingSession(generate: coordinator.toolLoopGenerator, pool: pool, toolIndex: mcpToolIndex)
     }
 
     /// Best-effort synchronous teardown for app termination: disconnect the MCP

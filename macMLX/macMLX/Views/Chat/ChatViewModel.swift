@@ -83,6 +83,32 @@ struct UIChatMessage: Identifiable {
         self.toolActivity = nil
     }
 
+    /// The block of reasoning this turn begins with; nil for a turn without
+    /// one and for every row that is not the model's own text.
+    private var leadingReasoning: LeadingThinkBlock? {
+        role == .assistant && toolActivity == nil ? LeadingThinkBlock(content) : nil
+    }
+
+    /// What Copy puts on the pasteboard: the answer, or the reasoning when
+    /// the turn never got to one.
+    var copyText: String {
+        guard let block = leadingReasoning else { return content }
+        return block.answer.isEmpty ? block.reasoning : block.answer
+    }
+
+    /// What Read Aloud speaks: the answer, or nil when the turn never got to
+    /// one.
+    var spokenText: String? {
+        guard let block = leadingReasoning else { return content }
+        return block.answer.isEmpty ? nil : block.answer
+    }
+
+    /// Show `error` after what the model wrote, outside its reasoning: the
+    /// chat folds that away, and the next request drops it.
+    mutating func appendError(_ error: any Error) {
+        content = LeadingThinkBlock.closingIfOpen(content) + "\n[Error: \(error.localizedDescription)]"
+    }
+
     /// Dehydrate for persistence. Transient `isGenerating` is dropped.
     var asStored: StoredMessage {
         StoredMessage(
@@ -486,7 +512,7 @@ final class ChatViewModel {
 
         generationTask = Task { [weak self] in
             guard let self else { return }
-            let stream = self.coordinator.generate(request)
+            let stream = self.coordinator.generateMarkingReasoning(request)
             var chunkCount = 0
             var totalChars = 0
             do {
@@ -517,7 +543,7 @@ final class ChatViewModel {
                     "Generation failed after \(chunkCount) chunks: \(error.localizedDescription)",
                     category: .inference
                 )
-                self.messages[assistantIdx].content += "\n[Error: \(error.localizedDescription)]"
+                self.messages[assistantIdx].appendError(error)
             }
             self.messages[assistantIdx].isGenerating = false
             self.isGenerating = false
@@ -636,7 +662,7 @@ final class ChatViewModel {
                         category: .inference
                     )
                     if let id = liveAssistantID, let i = indexOf(id) {
-                        self.messages[i].content += "\n[Error: \(error.localizedDescription)]"
+                        self.messages[i].appendError(error)
                     } else {
                         self.messages.append(UIChatMessage(
                             role: .assistant,

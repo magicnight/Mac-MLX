@@ -38,7 +38,10 @@ struct HuggingFaceTokenizerLoader: TokenizerLoader, @unchecked Sendable {
                 category: .inference
             )
         }
-        return TokenizerBridge(upstream, chatTemplateOverride: resolution.resolved?.template)
+        let template = resolution.resolved?.template
+        return TokenizerBridge(
+            upstream, chatTemplateOverride: template,
+            templateReadsReasoning: ChatTemplateReasoning.isRead(modelDirectory: directory, override: template))
     }
 }
 
@@ -52,9 +55,17 @@ struct TokenizerBridge: MLXLMCommon.Tokenizer, @unchecked Sendable {
     /// template compilation.
     private let chatTemplateOverride: String?
 
-    init(_ upstream: any Tokenizers.Tokenizer, chatTemplateOverride: String? = nil) {
+    /// Whether the template this renders with reads a turn's
+    /// `reasoning_content` (see ``ChatTemplateReasoning``).
+    let templateReadsReasoning: Bool
+
+    init(
+        _ upstream: any Tokenizers.Tokenizer, chatTemplateOverride: String? = nil,
+        templateReadsReasoning: Bool = false
+    ) {
         self.upstream = upstream
         self.chatTemplateOverride = chatTemplateOverride
+        self.templateReadsReasoning = templateReadsReasoning
     }
 
     /// `addSpecialTokens: false` MUST mean no special tokens. Up to

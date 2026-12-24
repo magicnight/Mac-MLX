@@ -184,6 +184,24 @@ final class MessageSegmentTests: XCTestCase {
         XCTAssertEqual(a2, "<")
     }
 
+    // MARK: - A marked turn (LeadingThinkBlock) in the chat
+
+    /// A model that closes the block its prompt opened without a thought
+    /// shows no thought, with the opener as without it.
+    func testAnEmptyThoughtIsNotASegment() {
+        XCTAssertEqual(MessageSegmenter.parse("<think></think>Hi."), [.text("Hi.")])
+        XCTAssertEqual(MessageSegmenter.parse("</think>Hi."), [.text("Hi.")])
+    }
+
+    /// A model that repeats the opener its prompt gave it: the second tag is
+    /// not part of the thought, as in `LeadingThinkBlock`.
+    func testARepeatedOpenerIsNotPartOfTheThought() {
+        XCTAssertEqual(
+            MessageSegmenter.parse("<think><think>\nPlan.</think>Hi."),
+            [.think("\nPlan.", isClosed: true), .text("Hi.")])
+        XCTAssertEqual(MessageSegmenter.parse("<think>\n<think>Pla"), [.think("Pla", isClosed: false)])
+    }
+
     // MARK: - promptOpensThink (streaming seed signal)
 
     func testPromptOpensThinkTrailingOpen() {
@@ -201,6 +219,13 @@ final class MessageSegmentTests: XCTestCase {
     }
 
     func testPromptOpensThinkReopenedAfterClose() {
-        XCTAssertTrue(MessageSegmenter.promptOpensThink("<think>a</think>b<think>c"))
+        XCTAssertTrue(MessageSegmenter.promptOpensThink("<think>a</think>b<think>\n"))
+    }
+
+    /// A question about the tag is not a prompt that opened a block: only
+    /// the generation prompt, which comes last, can do that.
+    func testPromptOpensThinkIgnoresATagInsideAMessage() {
+        XCTAssertFalse(MessageSegmenter.promptOpensThink(
+            "<|turn>user\nWhat does the <think> tag do?<turn|>\n<|turn>model\n"))
     }
 }

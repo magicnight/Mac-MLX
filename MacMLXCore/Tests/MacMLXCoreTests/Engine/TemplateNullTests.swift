@@ -92,7 +92,7 @@ struct TemplateNullTests {
         let request = GenerateRequest(
             model: "m", messages: [ChatMessage(role: .user, content: "hi")], tools: [toolWithNulls])
         let input = MLXSwiftEngine.userInput(
-            for: request, isVLM: false, messageGenerator: DefaultMessageGenerator(), logsDroppedInputs: false)
+            for: request, isVLM: false, messageGenerator: DefaultMessageGenerator(), templateReadsReasoning: true, logsDroppedInputs: false)
         let tools = try json("tools", in: try context(input))
         let properties: [Any] = [0, "function", "parameters", "properties"]
         #expect(value(tools, at: properties + ["a", "default"]) is NSNull)
@@ -109,7 +109,7 @@ struct TemplateNullTests {
             model: "m", messages: [ChatMessage(role: .user, content: "hi")],
             templateKwargs: ["reasoning_effort": .null, "enable_thinking": .bool(true)])
         let input = MLXSwiftEngine.userInput(
-            for: request, isVLM: false, messageGenerator: DefaultMessageGenerator(), logsDroppedInputs: false)
+            for: request, isVLM: false, messageGenerator: DefaultMessageGenerator(), templateReadsReasoning: true, logsDroppedInputs: false)
         let context = try context(input)
         #expect(context["reasoning_effort"] == .null)
         #expect(context["enable_thinking"] == .boolean(true))
@@ -123,7 +123,7 @@ struct TemplateNullTests {
         let generator = generators[generatorIndex]
         let request = GenerateRequest(model: "m", messages: callingTool(arguments: argumentsWithNulls))
         let input = MLXSwiftEngine.userInput(
-            for: request, isVLM: false, messageGenerator: generator, logsDroppedInputs: false)
+            for: request, isVLM: false, messageGenerator: generator, templateReadsReasoning: true, logsDroppedInputs: false)
         let messages = try json("messages", in: try context(input, generator: generator))
         let arguments: [Any] = [1, "tool_calls", 0, "function", "arguments"]
         #expect(value(messages, at: arguments + ["city"]) as? String == "Paris")
@@ -143,7 +143,7 @@ struct TemplateNullTests {
             role: .assistant, content: "", toolCalls: conversation[1].toolCalls, reasoning: "Look it up.")
         let input = MLXSwiftEngine.userInput(
             for: GenerateRequest(model: "m", messages: conversation), isVLM: false,
-            messageGenerator: DefaultMessageGenerator(), logsDroppedInputs: false)
+            messageGenerator: DefaultMessageGenerator(), templateReadsReasoning: true, logsDroppedInputs: false)
         let messages = try json("messages", in: try context(input))
         #expect(value(messages, at: [1, "reasoning_content"]) as? String == "Look it up.")
         #expect(value(messages, at: [1, "tool_calls", 0, "function", "arguments", "unit"]) is NSNull)
@@ -157,7 +157,7 @@ struct TemplateNullTests {
             model: "m",
             messages: callingTool(arguments: ["city": .string("Paris"), "days": .array([.int(1), .int(2)])]))
         let input = MLXSwiftEngine.userInput(
-            for: request, isVLM: false, messageGenerator: DefaultMessageGenerator(), logsDroppedInputs: false)
+            for: request, isVLM: false, messageGenerator: DefaultMessageGenerator(), templateReadsReasoning: true, logsDroppedInputs: false)
         guard case .chat = input.prompt else {
             Issue.record("expected a .chat prompt, got \(input.prompt)")
             return
