@@ -277,10 +277,15 @@ final class ChatViewModel {
     /// transition to the next most recent (or a fresh empty conversation
     /// if none remain).
     func deleteConversation(_ conversationID: UUID) async {
+        // Stop a reply to the conversation being deleted before its file
+        // goes, and without the save a stop normally does: that save would
+        // write the conversation back.
+        if conversationID == current.id {
+            stopGeneration(saving: false)
+        }
         try? await store.delete(id: conversationID)
 
         if conversationID == current.id {
-            stopGeneration()
             messages = []
             await reloadConversationList()
             // Jump to the next most recent, or new-chat if store is empty.
@@ -424,8 +429,14 @@ final class ChatViewModel {
 
     /// Remove a message by ID. No automatic regeneration.
     func delete(_ messageID: UUID) {
+        let wasStreaming = messages.contains { $0.id == messageID && $0.isGenerating }
         messages.removeAll { $0.id == messageID }
-        persist()
+        if wasStreaming {
+            // The reply has nowhere left to go; stopping saves the chat.
+            stopGeneration()
+        } else {
+            persist()
+        }
     }
 
     /// Copy `text` to the pasteboard. Exposed here so ChatMessageView
@@ -508,10 +519,13 @@ final class ChatViewModel {
 
         let assistantMsg = UIChatMessage(role: .assistant, content: "", isGenerating: true)
         messages.append(assistantMsg)
-        let assistantIdx = messages.count - 1
+        let assistantID = assistantMsg.id
 
         generationTask = Task { [weak self] in
             guard let self else { return }
+            // Find the bubble by ID, never by index: rows can be deleted and
+            // the whole conversation replaced while this reply streams.
+            @MainActor func row() -> Int? { self.messages.firstIndex { $0.id == assistantID } }
             let stream = self.coordinator.generateMarkingReasoning(request)
             var chunkCount = 0
             var totalChars = 0
@@ -520,19 +534,20 @@ final class ChatViewModel {
                     guard !Task.isCancelled else { break }
                     chunkCount += 1
                     totalChars += chunk.text.count
-                    self.messages[assistantIdx].content += chunk.text
+                    guard let i = row() else { continue }
+                    self.messages[i].content += chunk.text
                     if let usage = chunk.usage {
-                        self.messages[assistantIdx].tokenCount = usage.completionTokens
+                        self.messages[i].tokenCount = usage.completionTokens
                     }
                     if let speculativeDecoding = chunk.speculativeDecoding {
-                        self.messages[assistantIdx].speculativeDecoding = speculativeDecoding
+                        self.messages[i].speculativeDecoding = speculativeDecoding
                     }
                 }
                 await LogManager.shared.info(
-                    "Generation finished: chunks=\(chunkCount), chars=\(totalChars), tokens=\(self.messages[assistantIdx].tokenCount ?? 0)",
+                    "Generation finished: chunks=\(chunkCount), chars=\(totalChars), tokens=\(row().flatMap { self.messages[$0].tokenCount } ?? 0)",
                     category: .inference
                 )
-                let preview = String(self.messages[assistantIdx].content.prefix(240))
+                let preview = String((row().map { self.messages[$0].content } ?? "").prefix(240))
                     .replacingOccurrences(of: "\n", with: "\\n")
                 await LogManager.shared.debug(
                     "Content preview (first 240 chars): \(preview)",
@@ -543,17 +558,26 @@ final class ChatViewModel {
                     "Generation failed after \(chunkCount) chunks: \(error.localizedDescription)",
                     category: .inference
                 )
-                self.messages[assistantIdx].appendError(error)
+                if let i = row() {
+                    self.messages[i].appendError(error)
+                }
             }
-            self.messages[assistantIdx].isGenerating = false
-            self.isGenerating = false
-            self.persist()
+            if let i = row() {
+                self.messages[i].isGenerating = false
+            }
+            // A cancelled generation was stopped by `stopGeneration()`, which
+            // settled and saved the chat itself; a newer generation may be
+            // running by now, and this one must not mark it finished.
+            if !Task.isCancelled {
+                self.isGenerating = false
+                self.persist()
+            }
 
             // Visible fallback when the stream truly produced nothing.
             // Otherwise the user sees an empty bubble with no feedback —
             // ambiguous between "pending" and "completed-with-zero-output".
-            if chunkCount == 0 && self.messages[assistantIdx].content.isEmpty {
-                self.messages[assistantIdx].content = "[No output — model returned zero tokens. Check Logs tab for details.]"
+            if chunkCount == 0, let i = row(), self.messages[i].content.isEmpty {
+                self.messages[i].content = "[No output — model returned zero tokens. Check Logs tab for details.]"
             }
         }
         await generationTask?.value
@@ -678,8 +702,12 @@ final class ChatViewModel {
                     self.messages[i].content = "[No output — model returned zero tokens. Check Logs tab for details.]"
                 }
             }
-            self.isGenerating = false
-            self.persist()
+            // As in `generate()`: a cancelled loop leaves the chat's state to
+            // whoever stopped it.
+            if !Task.isCancelled {
+                self.isGenerating = false
+                self.persist()
+            }
         }
         await generationTask?.value
     }
@@ -698,7 +726,9 @@ final class ChatViewModel {
 
     // MARK: - Stop
 
-    func stopGeneration() {
+    /// - Parameter saving: `false` only when the conversation is about to be
+    ///   deleted.
+    func stopGeneration(saving: Bool = true) {
         generationTask?.cancel()
         generationTask = nil
         for idx in messages.indices where messages[idx].isGenerating {
@@ -706,7 +736,9 @@ final class ChatViewModel {
         }
         isGenerating = false
         // Persist whatever we got before cancel — not a wasted exchange.
-        persist()
+        if saving {
+            persist()
+        }
     }
 
     // MARK: - New chat

@@ -165,6 +165,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   brings yyjson 0.13.0.
 
 ### Fixed
+- **Changing the chat while a reply is still streaming no longer crashes the
+  app.** With no MCP tools connected, pressing New Chat, regenerating,
+  rewinding or deleting an earlier message during a reply ended the app with
+  an index out of range. Around the same paths: a reply that was stopped no
+  longer marks a newer one as finished or saves an empty conversation when it
+  ends; deleting the open conversation no longer writes it back to disk, so
+  it stays gone from the sidebar; and deleting the bubble that is being
+  written stops the reply.
 - **A reply stopped while the model was thinking is no longer replayed as
   its answer.** Qwen 3.5, 3.6 and other templates open the `<think>` block in
   the prompt, so the model's text starts inside it with no tag. The app and
