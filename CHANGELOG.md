@@ -170,6 +170,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   with "The operation couldn't be completed", and the failure was reported as
   the model failing to load. The error now carries the message and says that
   the prompt could not be built.
+- **A model without a chat template can be used in chat.** Its messages were
+  meant to be joined as plain text, but the missing template was not
+  recognized and every request failed. Base models often ship without one.
 - **An error that ends a stream is always valid JSON.** A line break, tab or
   backslash in the error text broke the error frame on every streaming
   endpoint except `/v1/responses`.

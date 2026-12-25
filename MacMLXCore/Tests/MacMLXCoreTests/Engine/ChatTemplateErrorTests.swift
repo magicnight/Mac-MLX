@@ -98,4 +98,32 @@ struct ChatTemplateErrorTests {
         #expect(message?.hasPrefix("Could not build the prompt: ") == true)
         #expect(message?.contains("no_such_filter") == true)
     }
+
+    /// A base model often ships no chat template. Its messages are then sent
+    /// as plain text, which both prompt paths do on this one error.
+    @Test
+    func aModelWithoutATemplateGetsAPlainTextPrompt() async throws {
+        let fixture = try #require(
+            Bundle.module.url(
+                forResource: "ascii_bytelevel_chat_tokenizer", withExtension: nil, subdirectory: "Fixtures"))
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macmlx-no-template-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.copyItem(at: fixture, to: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = directory.appendingPathComponent("tokenizer_config.json")
+        var fields = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: config)) as? [String: Any])
+        fields["chat_template"] = nil
+        try JSONSerialization.data(withJSONObject: fields).write(to: config)
+        let tokenizer = try await HuggingFaceTokenizerLoader().load(from: directory)
+
+        #expect(throws: MLXLMCommon.TokenizerError.missingChatTemplate) {
+            try tokenizer.applyChatTemplate(messages: [["role": "user", "content": "Hi"]])
+        }
+
+        let admission = BatchAdmissionProcessor(
+            tokenizer: tokenizer, messageGenerator: DefaultMessageGenerator())
+        let ids = try await admission.prepare(UserInput(chat: [.system("Be brief."), .user("Hi")]))
+        #expect(tokenizer.decode(tokenIds: ids, skipSpecialTokens: true) == "Be brief.\n\nHi")
+    }
 }

@@ -161,7 +161,8 @@ struct TokenizerBridge: MLXLMCommon.Tokenizer, @unchecked Sendable {
                 tools: tools,
                 additionalContext: additionalContext)
         } catch let tokenizerError as Tokenizers.TokenizerError {
-            if case .chatTemplate = tokenizerError {
+            // The callers fall back to plain text on mlx-swift-lm's own error.
+            if case .missingChatTemplate = tokenizerError {
                 throw MLXLMCommon.TokenizerError.missingChatTemplate
             }
             throw tokenizerError
