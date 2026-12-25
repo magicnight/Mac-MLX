@@ -296,7 +296,8 @@ struct ParametersViewModelTests {
         // The reset does not carry over to the model loaded next.
         try await editByHand("m") { $0.alias = "short" }
         await panel.loadForModel("m")
+        try await editByHand("m") { $0.ttlSeconds = 60 }
         await panel.flush()
-        #expect(await store.load(for: "m").alias == "short")
+        #expect(await store.load(for: "m") == ModelParameters(alias: "short", ttlSeconds: 60))
     }
 }
