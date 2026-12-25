@@ -174,6 +174,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   brings yyjson 0.13.0.
 
 ### Fixed
+- **A LoRA adapter goes to the model it is pinned to.** When a second model
+  was loaded in the app before the first one was fully set up, the first
+  model's adapter could be applied to the second.
 - **A request that the model's chat template refuses says why.** The
   template's own message, such as the list of values it accepts, was replaced
   with "The operation couldn't be completed", and the failure was reported as
