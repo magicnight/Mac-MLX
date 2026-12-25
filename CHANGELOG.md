@@ -170,7 +170,12 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   was ignored without an error, and so was every `system` message after the
   first. Both roles are now read as on `/v1/responses`: the leading ones form
   the system prompt, and a later one stays at its place in the conversation
-  as user text.
+  as user text. That includes a lone `system` message that is not first,
+  which used to be moved to the front.
+- **An instruction between a tool call and its result no longer hides the
+  result.** On `/v1/responses` and `/v1/messages`, a system or developer turn
+  there became a user turn in between, and Gemma 4's template then left the
+  result out. It is now placed after the results.
 - **A non-streaming chat reply cut off while the model was thinking is
   returned as reasoning.** With a template that opens the `<think>` block in
   the prompt, such as Qwen 3.5's, a reply that hit the token limit before

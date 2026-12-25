@@ -12,6 +12,7 @@ import Testing
 ///   laterInstructionTurnStaysInPlace      : 25_520
 ///   instructionAfterAToolResultIsAUserTurn: 25_530
 ///   aSingleSystemTurnIsUnchanged          : 25_540
+///   anImageOnAnInstructionTurnIsNoted     : 25_550
 @Suite("ChatCompletionsSystemTurns")
 struct ChatCompletionsSystemTurnsTests {
 
@@ -124,5 +125,19 @@ struct ChatCompletionsSystemTurnsTests {
             [turn("system", "A"), turn("user", "Hi")], port: 25_540)
         #expect(system == "A")
         #expect(turns == ["user: Hi"])
+    }
+
+    /// As on the other two endpoints: the image cannot go where the text goes.
+    @Test
+    func anImageOnAnInstructionTurnIsNoted() async throws {
+        let (system, _) = try await handed(
+            [
+                ["role": "developer", "content": [
+                    ["type": "text", "text": "Match this."],
+                    ["type": "image_url", "image_url": ["url": "data:image/png;base64,AAAA"]],
+                ]],
+                turn("user", "Hi"),
+            ], port: 25_550)
+        #expect(system == "Match this.\n[image omitted from a system message]")
     }
 }

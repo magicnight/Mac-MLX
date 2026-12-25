@@ -117,6 +117,44 @@ struct MidConversationSystemFoldingTests {
         #expect(messages.map(\.content) == ["a", "", "one", "two\n\nnote", "next"])
     }
 
+    /// A user turn opened between a call and its result would cut the result
+    /// off: Gemma 4's template looks for results only up to the first message
+    /// that is not one.
+    @Test
+    func systemTurnBetweenACallAndItsResultWaitsForTheResult() throws {
+        let input = [user("a"), toolCall("c1"), system("note 1"), system("note 2"), toolResult("c1", "out"), user("b")]
+        let (_, opened) = fold(input)
+        try #require(opened.map(\.role) == [.user, .assistant, .tool, .user])
+        #expect(opened.map(\.content) == ["a", "", "out", "note 1\n\nnote 2\n\nb"])
+
+        let (_, appended) = fold(input, appendsToToolTurns: true)
+        try #require(appended.map(\.role) == [.user, .assistant, .tool, .user])
+        #expect(appended.map(\.content) == ["a", "", "out\n\nnote 1\n\nnote 2", "b"])
+    }
+
+    @Test
+    func systemTurnBetweenParallelResultsWaitsForTheLast() throws {
+        let calls = ChatMessage(role: .assistant, content: "", toolCalls: [
+            ToolCallRequest(id: "c1", name: "Bash", arguments: [:]),
+            ToolCallRequest(id: "c2", name: "Bash", arguments: [:]),
+        ])
+        let (_, messages) = fold([
+            user("a"), calls, toolResult("c1", "one"), system("note"), toolResult("c2", "two"),
+        ])
+        try #require(messages.map(\.role) == [.user, .assistant, .tool, .tool, .user])
+        #expect(messages.map(\.content) == ["a", "", "one", "two", "note"])
+    }
+
+    /// A call that never gets its result does not swallow the instruction.
+    @Test
+    func systemTurnAfterAnUnansweredCallIsKept() throws {
+        let (_, atEnd) = fold([user("a"), toolCall("c1"), system("note")])
+        #expect(atEnd.map(\.content) == ["a", "", "note"])
+        let (_, beforeATurn) = fold([user("a"), toolCall("c1"), system("note"), assistant("b"), system("late")])
+        #expect(beforeATurn.map(\.role) == [.user, .assistant, .user, .assistant, .user])
+        #expect(beforeATurn.map(\.content) == ["a", "", "note", "b", "late"])
+    }
+
     @Test
     func userTurnDirectlyAfterAnOpenedTurnIsMergedIntoIt() throws {
         let next = ChatMessage(role: .user, content: "question", images: [image])
@@ -293,9 +331,9 @@ struct MidConversationSystemFoldingTests {
             system("lead"), user("a"), system("s1"), call, system("s2"), toolResult("c1", "r"),
             system("s3"), answer, system("s4"),
         ], appendsToToolTurns: true)
-        try #require(messages.map(\.role) == [.user, .assistant, .user, .tool, .assistant, .user])
-        #expect(messages.map(\.reasoning) == [nil, "run it", nil, nil, "it worked", nil])
+        try #require(messages.map(\.role) == [.user, .assistant, .tool, .assistant, .user])
+        #expect(messages.map(\.reasoning) == [nil, "run it", nil, "it worked", nil])
         #expect(messages[1].id == call.id)
-        #expect(messages[4].id == answer.id)
+        #expect(messages[3].id == answer.id)
     }
 }

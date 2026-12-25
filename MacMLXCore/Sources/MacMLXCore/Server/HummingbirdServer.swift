@@ -227,6 +227,21 @@ enum MultimodalContent: Decodable, Sendable {
         }
     }
 
+    /// A system or developer turn's text: its text parts in order, an image
+    /// part as `MidConversationSystemFolding.omittedImage` in place (such a
+    /// turn is text wherever it lands, so its images are never decoded).
+    var systemText: String {
+        guard case .parts(let parts) = self else { return text }
+        return parts.compactMap { part in
+            switch part.type {
+            case "text": return part.text
+            case "image_url": return MidConversationSystemFolding.omittedImage
+            default: return nil
+            }
+        }
+        .joined(separator: "\n")
+    }
+
     /// Decode any base64 data URLs into `ImageAttachment` values backed
     /// by temp files that `files` owns. Caps:
     /// - 4 images per call (further parts silently dropped)
@@ -808,7 +823,7 @@ private func decodeOpenAIMessages(
 ) throws -> [ChatMessage] {
     let decoded = try messages.compactMap { msg -> ChatMessage? in
         if msg.role == "system" || msg.role == "developer" {
-            return ChatMessage(role: .system, content: msg.content?.text ?? "")
+            return ChatMessage(role: .system, content: msg.content?.systemText ?? "")
         }
         guard let role = MessageRole(rawValue: msg.role) else {
             return nil
