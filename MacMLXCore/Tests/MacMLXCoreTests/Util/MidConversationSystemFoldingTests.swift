@@ -145,6 +145,20 @@ struct MidConversationSystemFoldingTests {
         #expect(messages.map(\.content) == ["a", "", "one", "two", "note"])
     }
 
+    /// Instructions keep their order: one after the first result does not
+    /// overtake one still held from before it.
+    @Test
+    func heldSystemTurnsKeepTheirOrder() throws {
+        let calls = ChatMessage(role: .assistant, content: "", toolCalls: [
+            ToolCallRequest(id: "c1", name: "Bash", arguments: [:]),
+            ToolCallRequest(id: "c2", name: "Bash", arguments: [:]),
+        ])
+        let (_, messages) = fold([
+            user("a"), calls, system("A"), toolResult("c1", "one"), system("B"), toolResult("c2", "two"),
+        ], appendsToToolTurns: true)
+        #expect(messages.map(\.content) == ["a", "", "one", "two\n\nA\n\nB"])
+    }
+
     /// A call that never gets its result does not swallow the instruction.
     @Test
     func systemTurnAfterAnUnansweredCallIsKept() throws {

@@ -120,7 +120,7 @@ enum MidConversationSystemFolding {
                 guard !text.isEmpty else { continue }
                 if out.isEmpty {
                     systemParts.append(text)
-                } else if !unanswered.isEmpty, !appendsToLast() {
+                } else if !unanswered.isEmpty, !held.isEmpty || !appendsToLast() {
                     held.append(text)
                 } else {
                     place(text)

@@ -7,9 +7,9 @@ import Testing
 @testable import MacMLXCore
 
 /// What a batched stream begins with when the chat template opened the
-/// `<think>` block in the prompt (DeepSeek-R1 distills and Qwen3-Thinking are
-/// Qwen2, Llama and Qwen3 architectures, which batch). Without the tag the
-/// server takes the reasoning for the answer.
+/// `<think>` block in the prompt (the DeepSeek-R1 distills, say, are Qwen2 and
+/// Llama architectures, which batch). Without the tag the server takes the
+/// reasoning for the answer.
 ///
 /// No model: admission renders with a scripted tokenizer, and with no
 /// container to decode in, the drive loop ends the admitted row with
