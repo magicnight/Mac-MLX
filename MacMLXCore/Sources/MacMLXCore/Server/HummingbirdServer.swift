@@ -2388,7 +2388,7 @@ public actor HummingbirdServer {
             do {
                 engine = try await server.beginGeneration(genRequest.model)
             } catch {
-                let msg = error.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = error.localizedDescription.jsonEscaped
                 var buf = ByteBuffer()
                 buf.writeString("{\"error\":\"\(msg)\",\"done\":true}\n")
                 try? await writer.write(buf)
@@ -2438,8 +2438,7 @@ public actor HummingbirdServer {
                     }
                 }
             } catch {
-                let msg = error.localizedDescription
-                    .replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = error.localizedDescription.jsonEscaped
                 var buf = ByteBuffer()
                 buf.writeString("{\"error\":\"\(msg)\",\"done\":true}\n")
                 try? await writer.write(buf)
@@ -2579,7 +2578,7 @@ public actor HummingbirdServer {
             do {
                 engine = try await server.beginGeneration(genRequest.model)
             } catch {
-                let msg = error.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = error.localizedDescription.jsonEscaped
                 var buf = ByteBuffer()
                 buf.writeString("{\"error\":\"\(msg)\",\"done\":true}\n")
                 try? await writer.write(buf)
@@ -2626,8 +2625,7 @@ public actor HummingbirdServer {
                     }
                 }
             } catch {
-                let msg = error.localizedDescription
-                    .replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = error.localizedDescription.jsonEscaped
                 var buf = ByteBuffer()
                 buf.writeString("{\"error\":\"\(msg)\",\"done\":true}\n")
                 try? await writer.write(buf)
@@ -3009,7 +3007,7 @@ public actor HummingbirdServer {
             do {
                 engine = try await server.beginGeneration(model)
             } catch {
-                let msg = error.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = error.localizedDescription.jsonEscaped
                 var buf = ByteBuffer()
                 buf.writeString("data: {\"error\":{\"message\":\"\(msg)\"}}\n\n")
                 try? await writer.write(buf)
@@ -3176,8 +3174,7 @@ public actor HummingbirdServer {
                     }
                 }
             } catch {
-                let msg = error.localizedDescription
-                    .replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = error.localizedDescription.jsonEscaped
                 let errPayload = "data: {\"error\":{\"message\":\"\(msg)\"}}\n\n"
                 var buf = ByteBuffer()
                 buf.writeString(errPayload)
@@ -3393,7 +3390,7 @@ public actor HummingbirdServer {
                     }
                 }
             } catch {
-                let msg = error.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = error.localizedDescription.jsonEscaped
                 let errPayload = "data: {\"error\":{\"message\":\"\(msg)\"}}\n\n"
                 var buf = ByteBuffer()
                 buf.writeString(errPayload)
@@ -3866,7 +3863,7 @@ public actor HummingbirdServer {
             do {
                 engine = try await server.beginGeneration(model)
             } catch {
-                let msg = error.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = error.localizedDescription.jsonEscaped
                 var buf = ByteBuffer()
                 buf.writeString("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"\(msg)\"}}\n\n")
                 try? await writer.write(buf)
@@ -3963,8 +3960,7 @@ public actor HummingbirdServer {
                     }
                 }
             } catch {
-                let msg = error.localizedDescription
-                    .replacingOccurrences(of: "\"", with: "\\\"")
+                let msg = error.localizedDescription.jsonEscaped
                 var buf = ByteBuffer()
                 buf.writeString("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"\(msg)\"}}\n\n")
                 try? await writer.write(buf)

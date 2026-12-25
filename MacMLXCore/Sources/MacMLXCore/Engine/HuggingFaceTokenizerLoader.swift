@@ -1,4 +1,5 @@
 import Foundation
+import Jinja
 import MLXLMCommon
 @preconcurrency import Tokenizers
 
@@ -112,6 +113,16 @@ struct TokenizerBridge: MLXLMCommon.Tokenizer, @unchecked Sendable {
     var eosToken: String? { upstream.eosToken }
     var unknownToken: String? { upstream.unknownToken }
 
+    /// What a template said in `raise_exception("…")`. swift-jinja keeps the
+    /// text in an internal property and gives the error no description, so
+    /// `localizedDescription` would be a generic sentence without it.
+    private static func describe(_ exception: TemplateException) -> String {
+        guard let message = Mirror(reflecting: exception).descendant("message") as? String else {
+            return "the model's chat template raised an error without a message."
+        }
+        return "the model's chat template raised an error: \(message)"
+    }
+
     func applyChatTemplate(
         messages: [[String: any Sendable]],
         tools: [[String: any Sendable]]?,
@@ -150,10 +161,13 @@ struct TokenizerBridge: MLXLMCommon.Tokenizer, @unchecked Sendable {
                 tools: tools,
                 additionalContext: additionalContext)
         } catch let tokenizerError as Tokenizers.TokenizerError {
-            if case .chatTemplate = tokenizerError {
+            // The callers fall back to plain text on mlx-swift-lm's own error.
+            if case .missingChatTemplate = tokenizerError {
                 throw MLXLMCommon.TokenizerError.missingChatTemplate
             }
             throw tokenizerError
+        } catch let exception as TemplateException {
+            throw EngineError.promptPreparationFailed(reason: Self.describe(exception))
         }
     }
 }
