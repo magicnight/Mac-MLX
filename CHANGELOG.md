@@ -185,6 +185,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   chat requests at once are decoded together on some architectures. On that
   path a model whose template opens the `<think>` block in the prompt, such
   as the DeepSeek-R1 distills, streamed its whole reasoning as `content`.
+- **The chat window applies a model's chat-template arguments.** The
+  `templateKwargs` in a model's parameter file, such as
+  `"enable_thinking": false`, reached the model from the server, the CLI and
+  the MCP bridge but not from the app's own chat.
 - **Changing the chat while a reply is still streaming no longer crashes the
   app.** With no MCP tools connected, pressing New Chat, regenerating,
   rewinding or deleting an earlier message during a reply ended the app with

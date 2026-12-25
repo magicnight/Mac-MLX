@@ -476,6 +476,7 @@ final class ChatViewModel {
             messages: coreMessages,
             systemPrompt: params.systemPrompt.isEmpty ? nil : params.systemPrompt,
             parameters: params.asGenerationParameters(),
+            templateKwargs: params.templateKwargs,
             draftModelID: params.draftModelID,
             numDraftTokens: params.numDraftTokens,
             // Self-describe the GUI's out-of-band pin (AppState.onModelLoaded ->
