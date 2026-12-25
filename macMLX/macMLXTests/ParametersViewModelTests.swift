@@ -12,6 +12,7 @@ struct ParametersViewModelTests {
 
     private let directory: URL
     private let store: ModelParametersStore
+    private let held: HeldParameterStore
     private let panel: ParametersViewModel
 
     init() throws {
@@ -19,7 +20,8 @@ struct ParametersViewModelTests {
             .appendingPathComponent("macmlx-params-vm-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         store = ModelParametersStore(directory: directory)
-        panel = ParametersViewModel(store: store)
+        held = HeldParameterStore(files: store)
+        panel = ParametersViewModel(store: held)
     }
 
     private func file(_ modelID: String) -> URL {
@@ -31,6 +33,20 @@ struct ParametersViewModelTests {
         var stored = await store.load(for: modelID)
         change(&stored)
         try await store.save(stored, for: modelID)
+    }
+
+    /// Polls for something that must happen; the suite's time limit ends it.
+    private func wait(until condition: () async -> Bool) async throws {
+        while !(await condition()) { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test
+    func aSliderIsSavedOnItsOwn() async throws {
+        await panel.loadForModel("m")
+        panel.parameters.temperature = 0.2
+        panel.persist()
+
+        try await wait { await store.load(for: "m").temperature == 0.2 }
     }
 
     @Test
@@ -142,5 +158,145 @@ struct ParametersViewModelTests {
 
         #expect(try await store.read(for: "m") == .default)
         #expect(panel.fileProblem == nil)
+    }
+
+    // MARK: - Changes made while a file is being read or written
+
+    @Test
+    func aChangeMadeDuringARereadIsKept() async throws {
+        await panel.loadForModel("m")
+        try await editByHand("m") { $0.alias = "short" }
+        let gate = AsyncGate()
+        held.readGates["m"] = gate
+        let loading = Task { await panel.loadForModel("m") }
+        try await wait { gate.waiterCount == 1 }
+
+        panel.parameters.temperature = 0.2
+        gate.open()
+        await loading.value
+
+        #expect(panel.parameters.temperature == 0.2)
+        #expect(panel.parameters.alias == "short")
+    }
+
+    @Test
+    func aChangeMadeWhileTheNextModelIsReadGoesToTheOldModel() async throws {
+        await panel.loadForModel("a")
+        let gate = AsyncGate()
+        held.readGates["b"] = gate
+        let loading = Task { await panel.loadForModel("b") }
+        try await wait { gate.waiterCount == 1 }
+
+        panel.parameters.temperature = 0.2
+        gate.open()
+        await loading.value
+        #expect(panel.parameters == .default)
+        await panel.flush()
+
+        #expect(await store.load(for: "a").temperature == 0.2)
+        #expect(await store.load(for: "b") == .default)
+    }
+
+    @Test
+    func aLoadThatFinishesLateDoesNotReplaceTheNewerOne() async throws {
+        let gate = AsyncGate()
+        held.readGates["a"] = gate
+        let late = Task { await panel.loadForModel("a") }
+        try await wait { gate.waiterCount == 1 }
+        await panel.loadForModel("b")
+        gate.open()
+        await late.value
+
+        #expect(panel.currentModelID == "b")
+    }
+
+    @Test
+    func aChangeMadeDuringASaveIsKept() async throws {
+        await panel.loadForModel("m")
+        let gate = AsyncGate()
+        held.mergeGate = gate
+        panel.parameters.temperature = 0.2
+        let saving = Task { await panel.flush() }
+        try await wait { gate.waiterCount == 1 }
+
+        panel.parameters.topP = 0.4
+        gate.open()
+        await saving.value
+        #expect(panel.parameters.topP == 0.4)
+        await panel.flush()
+
+        let stored = await store.load(for: "m")
+        #expect(stored.temperature == 0.2)
+        #expect(stored.topP == 0.4)
+    }
+
+    @Test
+    func aResetDuringASaveStillReplacesTheWholeFile() async throws {
+        await panel.loadForModel("m")
+        try await editByHand("m") { $0.alias = "short" }
+        let gate = AsyncGate()
+        held.mergeGate = gate
+        panel.parameters.temperature = 0.2
+        let saving = Task { await panel.flush() }
+        try await wait { gate.waiterCount == 1 }
+
+        panel.resetToDefaults()
+        gate.open()
+        await saving.value
+        await panel.flush()
+
+        #expect(await store.load(for: "m") == .default)
+        #expect(panel.parameters == .default)
+    }
+
+    // MARK: - Failed writes
+
+    @Test
+    func aFailedSaveStaysReportedUntilItSucceeds() async throws {
+        await panel.loadForModel("m")
+        held.writesFail = true
+        panel.parameters.temperature = 0.2
+        await panel.flush()
+        #expect(panel.fileProblem != nil)
+
+        await panel.loadForModel("m")
+        #expect(panel.fileProblem != nil)
+        #expect(panel.parameters.temperature == 0.2)
+
+        held.writesFail = false
+        await panel.loadForModel("m")
+        #expect(panel.fileProblem == nil)
+        #expect(await store.load(for: "m").temperature == 0.2)
+    }
+
+    @Test
+    func aFailedResetStaysReportedUntilItSucceeds() async throws {
+        try await editByHand("m") { $0.alias = "short" }
+        await panel.loadForModel("m")
+        held.writesFail = true
+        panel.resetToDefaults()
+        await panel.loadForModel("m")
+        #expect(panel.fileProblem != nil)
+        #expect(panel.parameters == .default)
+
+        held.writesFail = false
+        await panel.loadForModel("m")
+        #expect(panel.fileProblem == nil)
+        #expect(await store.load(for: "m") == .default)
+    }
+
+    @Test
+    func withoutAModelNothingIsWritten() async throws {
+        await panel.loadForModel(nil)
+        panel.parameters.temperature = 0.2
+        panel.resetToDefaults()
+        await panel.flush()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+
+        // The reset does not carry over to the model loaded next.
+        try await editByHand("m") { $0.alias = "short" }
+        await panel.loadForModel("m")
+        await panel.flush()
+        #expect(await store.load(for: "m").alias == "short")
     }
 }

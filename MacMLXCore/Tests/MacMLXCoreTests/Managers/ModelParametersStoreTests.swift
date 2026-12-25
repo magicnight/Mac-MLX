@@ -130,6 +130,27 @@ func mergeLeavesUnchangedFieldsAsStored() async throws {
 }
 
 @Test
+func mergeKeepsKeysItDoesNotKnow() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let url = dir.appending(path: "m.json", directoryHint: .notDirectory)
+    try Data(#"""
+        {"temperature": 0.7, "topP": 0.95, "maxTokens": 2048, "systemPrompt": "s", "alias": "b",
+         "_note": {"why": ["slow", 1, 1.5]}}
+        """#.utf8).write(to: url)
+
+    // Clearing a known field removes its key; it must not survive as unknown.
+    try await store.merge(
+        ModelParameters(temperature: 0.2), since: ModelParameters(alias: "b"), for: "m")
+
+    let stored = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: url))
+    #expect(stored["_note"] == .object(["why": .array([.string("slow"), .int(1), .double(1.5)])]))
+    #expect(stored["temperature"] == .double(0.2))
+    #expect(stored["alias"] == nil)
+}
+
+@Test
 func mergeDoesNotReplaceAnUnreadableFile() async throws {
     let (store, dir) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: dir) }

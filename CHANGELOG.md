@@ -171,8 +171,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   since then was lost. A save now writes only what was changed in the panel.
   The file is read again when the panel opens and when the model is reloaded.
   A file that cannot be read is left alone and the panel says so; it used to
-  be replaced with the defaults. A change made just before switching models
-  is no longer lost.
+  be replaced with the defaults. A change is also no longer lost when the
+  model is switched and another control is moved right after it.
 - **`/v1/chat/completions` no longer drops instructions.** A message with the
   `developer` role, which OpenAI's newer clients send in place of `system`,
   was ignored without an error, and so was every `system` message after the

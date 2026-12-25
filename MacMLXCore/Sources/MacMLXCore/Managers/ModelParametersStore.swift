@@ -91,7 +91,7 @@ public struct ModelParameters: Codable, Hashable, Sendable {
     /// `ttlSeconds` / `templateKwargs` keys, and pre-Track-F JSON has no
     /// `draftModelID` / `numDraftTokens` keys — default to nil so
     /// existing per-model override files load unchanged.
-    private enum CodingKeys: String, CodingKey {
+    fileprivate enum CodingKeys: String, CodingKey {
         case temperature, topP, maxTokens, systemPrompt, adapterName
         case alias, ttlSeconds, templateKwargs, draftModelID, numDraftTokens
     }
@@ -182,14 +182,15 @@ public actor ModelParametersStore {
 
     /// Write only what an editor changed between `base` and `edited`, on top
     /// of what the file holds now, and return the result. Anything written to
-    /// the file since the editor read it is kept. Throws, leaving the file as
+    /// the file since the editor read it is kept, and so are keys this
+    /// version does not know. Throws, leaving the file as
     /// it is, when the file exists but cannot be read.
     @discardableResult
     public func merge(
         _ edited: ModelParameters, since base: ModelParameters, for modelID: String
     ) async throws -> ModelParameters {
         let merged = edited.changes(since: base, appliedTo: try readFile(for: modelID))
-        try write(merged, for: modelID)
+        try write(merged, for: modelID, keeping: unknownKeys(for: modelID))
         return merged
     }
 
@@ -234,11 +235,25 @@ public actor ModelParametersStore {
         return try JSONDecoder().decode(ModelParameters.self, from: Data(contentsOf: url))
     }
 
-    private func write(_ parameters: ModelParameters, for modelID: String) throws {
+    /// What the file holds besides the fields of `ModelParameters`.
+    private func unknownKeys(for modelID: String) throws -> [String: JSONValue] {
+        let url = fileURL(for: modelID)
+        guard fileManager.fileExists(atPath: url.path) else { return [:] }
+        return try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: url))
+            .filter { ModelParameters.CodingKeys(stringValue: $0.key) == nil }
+    }
+
+    private func write(
+        _ parameters: ModelParameters, for modelID: String, keeping others: [String: JSONValue] = [:]
+    ) throws {
         try ensureDirectory()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(parameters)
+        var data = try encoder.encode(parameters)
+        if !others.isEmpty {
+            let fields = try JSONDecoder().decode([String: JSONValue].self, from: data)
+            data = try encoder.encode(others.merging(fields) { _, field in field })
+        }
         try data.write(to: fileURL(for: modelID), options: .atomic)
     }
 

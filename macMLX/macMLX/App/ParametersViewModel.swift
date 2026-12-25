@@ -29,7 +29,7 @@ final class ParametersViewModel {
 
     // MARK: - Private
 
-    private let store: ModelParametersStore
+    private let store: any ParameterFileStore
     /// What the file held when it was last read or written. The difference
     /// from `parameters` is what has been changed here and not saved yet.
     private var base: ModelParameters = .default
@@ -43,7 +43,7 @@ final class ParametersViewModel {
 
     // MARK: - Init
 
-    init(store: ModelParametersStore) {
+    init(store: any ParameterFileStore) {
         self.store = store
     }
 
@@ -68,10 +68,12 @@ final class ParametersViewModel {
             currentModelID = modelID
             base = stored
             parameters = stored
-        } else if problem == nil, !replacesFile {
-            adopt(stored, keepingChangesSince: base)
+            fileProblem = problem
+        } else {
+            if problem == nil { adopt(stored, keepingChangesSince: base) }
+            // A failed save stays reported for as long as it is unsaved.
+            if problem != nil || !hasUnsavedChanges { fileProblem = problem }
         }
-        fileProblem = problem
     }
 
     /// Persist the changes made to `parameters`. Debounced by 300 ms
@@ -103,6 +105,8 @@ final class ParametersViewModel {
 
     // MARK: - Saving
 
+    private var hasUnsavedChanges: Bool { replacesFile || parameters != base }
+
     private func write() async {
         let previous = writeTask
         let task = Task {
@@ -114,7 +118,7 @@ final class ParametersViewModel {
     }
 
     private func writeChanges() async {
-        guard let modelID = currentModelID, replacesFile || parameters != base else { return }
+        guard let modelID = currentModelID, hasUnsavedChanges else { return }
         let edited = parameters
         let replaces = replacesFile
         replacesFile = false
@@ -134,7 +138,7 @@ final class ParametersViewModel {
     private func saveBeforeLeaving() {
         saveTask?.cancel()
         defer { replacesFile = false }
-        guard let modelID = currentModelID, replacesFile || parameters != base else { return }
+        guard let modelID = currentModelID, hasUnsavedChanges else { return }
         let previous = writeTask
         writeTask = Task { [store, edited = parameters, base, replaces = replacesFile] in
             await previous?.value
@@ -144,7 +148,7 @@ final class ParametersViewModel {
 
     private static func save(
         _ edited: ModelParameters, since base: ModelParameters, replaces: Bool,
-        for modelID: String, in store: ModelParametersStore
+        for modelID: String, in store: any ParameterFileStore
     ) async throws -> ModelParameters {
         guard replaces else { return try await store.merge(edited, since: base, for: modelID) }
         try await store.save(edited, for: modelID)
@@ -152,8 +156,10 @@ final class ParametersViewModel {
     }
 
     private func adopt(_ stored: ModelParameters, keepingChangesSince saved: ModelParameters) {
-        let current = parameters.changes(since: saved, appliedTo: stored)
         base = stored
+        // After a reset nothing from the file may come back.
+        guard !replacesFile else { return }
+        let current = parameters.changes(since: saved, appliedTo: stored)
         // Assigning an equal value would still redraw the system prompt editor.
         if current != parameters { parameters = current }
     }

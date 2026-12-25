@@ -242,8 +242,7 @@ struct ParametersInspector: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Parameters")
-        // Read the stored values when the panel opens and whenever the
-        // active model changes.
+        // Reload stored values whenever the active model changes.
         .task(id: appState.coordinator.currentModel?.id) {
             await appState.parameters.loadForModel(appState.coordinator.currentModel?.id)
         }
