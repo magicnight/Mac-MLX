@@ -20,11 +20,15 @@ struct ChatTemplateKwargsTests {
     }
 
     /// Sends one message to model "m", whose stored parameters are `stored`,
-    /// and returns the request the engine got.
-    private func requestSent(
+    /// and returns the requests the engine got. With `toolLoop`, the model's
+    /// first reply is a tool call, so there are two.
+    private func requestsSent(
         stored: ModelParameters, toolLoop: Bool = false
-    ) async throws -> GenerateRequest {
-        let engine = ScriptedPoolEngine(opensThink: false, replies: [.init(["Hi."])])
+    ) async throws -> [GenerateRequest] {
+        let call = ScriptedPoolEngine.Reply(
+            [""], toolCalls: [ToolCallRequest(id: "c", name: "w", arguments: [:])])
+        let engine = ScriptedPoolEngine(
+            opensThink: false, replies: (toolLoop ? [call] : []) + [.init(["Hi."])])
         let logs = try LoggerStore(storeURL: scratch.appendingPathComponent("logs.pulse"), options: [.create])
         let coordinator = EngineCoordinator(logs: LogManager(store: logs), engineFactory: { _ in engine })
         _ = await coordinator.load(LocalModel(
@@ -48,26 +52,27 @@ struct ChatTemplateKwargsTests {
         }
         chat.inputText = "Q1"
         await chat.send()
-        return try #require(engine.requests.first)
+        return engine.requests
     }
 
     @Test
     func theModelsTemplateArgumentsAreSent() async throws {
-        let request = try await requestSent(
+        let requests = try await requestsSent(
             stored: ModelParameters(templateKwargs: ["enable_thinking": .bool(false)]))
-        #expect(request.templateKwargs == ["enable_thinking": .bool(false)])
+        #expect(requests.map(\.templateKwargs) == [["enable_thinking": .bool(false)]])
     }
 
     @Test
-    func theToolLoopSendsThemToo() async throws {
-        let request = try await requestSent(
+    func theToolLoopSendsThemOnEveryRound() async throws {
+        let requests = try await requestsSent(
             stored: ModelParameters(templateKwargs: ["enable_thinking": .bool(false)]), toolLoop: true)
-        #expect(request.templateKwargs == ["enable_thinking": .bool(false)])
+        #expect(requests.map(\.templateKwargs)
+            == [["enable_thinking": .bool(false)], ["enable_thinking": .bool(false)]])
     }
 
     @Test
     func aModelWithoutThemSendsNone() async throws {
-        let request = try await requestSent(stored: ModelParameters())
-        #expect(request.templateKwargs == nil)
+        let requests = try await requestsSent(stored: ModelParameters())
+        #expect(requests.map(\.templateKwargs) == [nil])
     }
 }
