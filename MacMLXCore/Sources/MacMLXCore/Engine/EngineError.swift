@@ -7,6 +7,9 @@ public enum EngineError: LocalizedError, Equatable, Sendable {
     case engineNotReady
     case generationInProgress
     case modelLoadFailed(reason: String)
+    /// The request could not be turned into a prompt: the chat template
+    /// refused it or failed on it. The model itself is loaded.
+    case promptPreparationFailed(reason: String)
     case adapterApplyFailed(reason: String)
     case unsupportedOperation(String)
     /// The draft model requested for speculative decoding (D1) doesn't share
@@ -60,6 +63,8 @@ public enum EngineError: LocalizedError, Equatable, Sendable {
             return "A generation is already in progress on this engine."
         case .modelLoadFailed(let reason):
             return "Model failed to load: \(reason)"
+        case .promptPreparationFailed(let reason):
+            return "Could not build the prompt: \(reason)"
         case .adapterApplyFailed(let reason):
             return "LoRA adapter failed to apply: \(reason)"
         case .unsupportedOperation(let op):

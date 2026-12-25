@@ -1877,8 +1877,10 @@ public actor MLXSwiftEngine: InferenceEngine {
         let lmInput: LMInput
         do {
             lmInput = try await container.prepare(input: userInput)
+        } catch let error as EngineError {
+            throw error
         } catch {
-            throw EngineError.modelLoadFailed(reason: error.localizedDescription)
+            throw EngineError.promptPreparationFailed(reason: error.localizedDescription)
         }
 
         let fullPath = support.fullPath
