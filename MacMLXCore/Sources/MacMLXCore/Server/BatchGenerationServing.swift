@@ -30,7 +30,10 @@
 ///   a request naming a model that is not the resident one). Returning `nil`
 ///   performs NO generation work, so the caller falls back with no double-billing
 ///   and no double in-flight accounting. See "Admission is a promise" below for
-///   what a non-nil return commits an implementation to.
+///   what a non-nil return commits an implementation to. One difference from
+///   `generate`: when the chat template opened a `<think>` block in the prompt,
+///   the stream starts with that tag, since only the seam has the rendered prompt
+///   (asking the engine would wait behind the running cohort).
 /// - ``drainForModelChange()`` quiesces before a cold-swap/unload of the resident
 ///   model — the SRV-2 swap-under-lock invariant generalized to drain-after-swap:
 ///   stop admitting new rows and drain the active cohort to zero (cancelling live

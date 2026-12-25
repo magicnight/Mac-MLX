@@ -156,6 +156,7 @@ extension MLXSwiftEngine: BatchGenerationServing {
             return nil
         }
         guard !promptTokens.isEmpty else { return nil }
+        let opensThink = await admissionProcessor.opensThinkBlock(promptTokens)
 
         let params = request.parameters
         let config = BatchSlotConfig(
@@ -176,6 +177,14 @@ extension MLXSwiftEngine: BatchGenerationServing {
             if case .cancelled = reason {
                 Task { await self.batchCoordinator.markCancelled(id) }
             }
+        }
+
+        // The template opened the `<think>` block in the prompt, so the row's own
+        // text starts inside it with no tag. The seam says so by starting the
+        // stream with the tag; yielded before the row is claimed, so it precedes
+        // everything the drive loop yields.
+        if opensThink {
+            continuation.yield(GenerateChunk(text: LeadingThinkBlock.open))
         }
 
         // M1 "batch only under concurrency": an idle, uncontended seam returns `.solo`

@@ -63,4 +63,12 @@ actor BatchAdmissionProcessor {
             return tokenizer.encode(text: prompt)
         }
     }
+
+    /// Whether `promptTokens` end by opening a `<think>` block the model will
+    /// continue: `MLXSwiftEngine.promptOpensThinkBlock` for a prompt already
+    /// rendered here, read from the same tail with this actor's tokenizer.
+    func opensThinkBlock(_ promptTokens: [Int]) -> Bool {
+        MessageSegmenter.promptOpensThink(
+            tokenizer.decode(tokenIds: promptTokens.suffix(MLXSwiftEngine.thinkProbeTailTokens)))
+    }
 }

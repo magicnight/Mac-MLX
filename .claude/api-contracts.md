@@ -80,6 +80,11 @@ reasoning. `top_p` of 0 or below samples greedily
 `</think>`), on the batched path too. The legacy `/v1/completions`, `POST /`
 and `POST /v1` routes are this path and behave the same.
 
+`system` and `developer` messages are read alike and placed as on
+`/v1/responses` (below): the leading ones join into the system prompt, a later
+one stays at its place as user text. An image part of one becomes
+`[image omitted from a system message]`.
+
 An assistant message's `reasoning_content` (else `reasoning`, OpenRouter's
 spelling; a non-string value is ignored) is that turn's reasoning: it reaches
 the chat template as the turn's `reasoning_content`, which thinking templates
@@ -131,7 +136,8 @@ Request (the fields acted on; anything else is accepted and ignored):
   (`MidConversationSystemFolding`): appended to the user turn just before
   it, or, after an assistant or tool turn, opening a user turn there that a
   user message right after it joins (an instruction after a tool output
-  stays out of the tool response, unlike `/v1/messages`). Earlier turns never change, so folding
+  stays out of the tool response, unlike `/v1/messages`). One between a tool
+  call and its result is placed after the last result. Earlier turns never change, so folding
   does not force them to be prefilled again. On a model whose cache has a
   layer that cannot be trimmed (hybrid, e.g. Qwen3.6; sliding-window, e.g.
   Mellum2), the engine also stores the cache at the end of a request's last

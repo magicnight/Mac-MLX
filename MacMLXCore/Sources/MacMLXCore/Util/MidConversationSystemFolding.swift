@@ -22,6 +22,13 @@
 ///    is merged into it: its text follows the system text, and the merged
 ///    turn keeps that user turn's id and images.
 ///
+/// A system turn that would open a user turn while the assistant turn's tool
+/// calls still wait for a result is held back and placed, by the same rules,
+/// after the last of the results. A user turn in between would cut the results
+/// off from their call: Gemma 4's template reads them only up to the first
+/// message that is not one, and drops the rest without an error. If the results
+/// never come, it is placed before the next other turn, or at the end.
+///
 /// `appendsToToolTurns` is for `/v1/messages`. Claude Code ends every request
 /// in a tool loop with a system turn after the tool result, and it is
 /// metadata (`<total_tokens>…</total_tokens>`). Opened as a user turn, the
@@ -30,7 +37,8 @@
 /// rendering the reasoning of the loop's assistant turns. `/v1/responses`
 /// keeps opening a user turn: a Codex developer item after a tool output is
 /// an instruction (a permissions change, say), and inside the tool response
-/// the model could take it for untrusted tool output.
+/// the model could take it for untrusted tool output. `/v1/chat/completions`
+/// does the same.
 ///
 /// The rule is position-stable, because the prompt cache depends on it:
 /// clients replay the whole conversation every turn, and macMLX reuses the
@@ -39,6 +47,9 @@
 /// an earlier one, and never the system prompt once the conversation has
 /// begun — so the rendering of a history is a prefix of the rendering of that
 /// history extended, except that its last message may grow by appended text.
+/// (A history that ends between a call and its result is no request a client
+/// makes, so an instruction held back there moving behind the result costs
+/// nothing.)
 /// One case goes further: when the user turn merged into an opened turn
 /// carries images, the last message gains them too, and a VLM's template may
 /// render them ahead of the text, so that message's tokens can shift from
@@ -81,6 +92,27 @@ enum MidConversationSystemFolding {
         // Whether `out.last` is a user turn a system turn opened, which a user
         // turn directly after it merges into.
         var lastWasOpenedBySystem = false
+        // The last assistant turn's calls with no result yet, and the system
+        // texts held back until they have one.
+        var unanswered: Set<String> = []
+        var held: [String] = []
+
+        func appendsToLast() -> Bool {
+            guard let last = out.last else { return false }
+            return last.role == .user || (appendsToToolTurns && last.role == .tool)
+        }
+        func place(_ text: String) {
+            if appendsToLast(), let last = out.last {
+                out[out.count - 1] = replacingContent(of: last, with: join([last.content, text]))
+            } else {
+                out.append(ChatMessage(role: .user, content: text))
+                lastWasOpenedBySystem = true
+            }
+        }
+        func placeHeld() {
+            held.forEach(place)
+            held = []
+        }
 
         for message in messages {
             if message.role == .system {
@@ -88,15 +120,22 @@ enum MidConversationSystemFolding {
                 guard !text.isEmpty else { continue }
                 if out.isEmpty {
                     systemParts.append(text)
-                } else if let last = out.last,
-                          last.role == .user || (appendsToToolTurns && last.role == .tool) {
-                    out[out.count - 1] = replacingContent(of: last, with: join([last.content, text]))
+                } else if !unanswered.isEmpty, !held.isEmpty || !appendsToLast() {
+                    held.append(text)
                 } else {
-                    out.append(ChatMessage(role: .user, content: text))
-                    lastWasOpenedBySystem = true
+                    place(text)
                 }
                 continue
             }
+            if message.role == .tool {
+                out.append(message)
+                lastWasOpenedBySystem = false
+                if let id = message.toolCallID { unanswered.remove(id) }
+                if unanswered.isEmpty { placeHeld() }
+                continue
+            }
+            placeHeld()
+            unanswered = Set((message.toolCalls ?? []).map(\.id))
             if message.role == .user, lastWasOpenedBySystem, let opened = out.last {
                 out[out.count - 1] = replacingContent(of: message, with: join([opened.content, message.content]))
             } else {
@@ -104,6 +143,7 @@ enum MidConversationSystemFolding {
             }
             lastWasOpenedBySystem = false
         }
+        placeHeld()
 
         let prompt = join(systemParts)
         return (prompt.isEmpty ? nil : prompt, out)

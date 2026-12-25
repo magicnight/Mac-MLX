@@ -227,6 +227,21 @@ enum MultimodalContent: Decodable, Sendable {
         }
     }
 
+    /// A system or developer turn's text: its text parts in order, an image
+    /// part as `MidConversationSystemFolding.omittedImage` in place (such a
+    /// turn is text wherever it lands, so its images are never decoded).
+    var systemText: String {
+        guard case .parts(let parts) = self else { return text }
+        return parts.compactMap { part in
+            switch part.type {
+            case "text": return part.text
+            case "image_url": return MidConversationSystemFolding.omittedImage
+            default: return nil
+            }
+        }
+        .joined(separator: "\n")
+    }
+
     /// Decode any base64 data URLs into `ImageAttachment` values backed
     /// by temp files that `files` owns. Caps:
     /// - 4 images per call (further parts silently dropped)
@@ -794,8 +809,9 @@ func validateToolCallPairing(_ messages: [ChatMessage]) throws {
 }
 
 /// Decode OpenAI chat messages into the internal `[ChatMessage]`, fully wiring
-/// and validating tool history. System turns are dropped here (re-prepended
-/// via `GenerateRequest.systemPrompt`); unknown roles are dropped. A
+/// and validating tool history. `system` and `developer` turns (OpenAI's newer
+/// name for the same thing) both become `.system` messages for
+/// `MidConversationSystemFolding` to place; other unknown roles are dropped. A
 /// `role:"tool"` turn requires a non-empty `tool_call_id` — a missing/empty
 /// one throws rather than being admitted half-formed (`toolCallID: nil`),
 /// symmetric with the Anthropic `tool_result` guard. An assistant turn's
@@ -806,7 +822,10 @@ private func decodeOpenAIMessages(
     _ messages: [ChatCompletionRequest.Message], imageFiles: RequestImageFiles
 ) throws -> [ChatMessage] {
     let decoded = try messages.compactMap { msg -> ChatMessage? in
-        guard let role = MessageRole(rawValue: msg.role), role != .system else {
+        if msg.role == "system" || msg.role == "developer" {
+            return ChatMessage(role: .system, content: msg.content?.systemText ?? "")
+        }
+        guard let role = MessageRole(rawValue: msg.role) else {
             return nil
         }
         // Tool-result turn: the correlating id is required. Admitting one
@@ -1947,25 +1966,24 @@ public actor HummingbirdServer {
             )
         }
 
-        // Extract system prompt from the first system message. This also
-        // removes it from the downstream messages array — GenerateRequest
-        // re-prepends the systemPrompt via its allMessages computed
-        // property, so leaving it in both places produces a duplicate
-        // system turn, which Qwen3 / Gemma / other strict Jinja chat
-        // templates reject with a TemplateException.
-        let systemPrompt = chatReq.messages.first(where: { $0.role == "system" })?.content?.text
-
-        // Map the rest (user / assistant / tool), dropping unknown roles and the
-        // now-separated system turns. Multimodal `content` arrays are split here:
+        // Map the messages, dropping unknown roles. Multimodal `content` arrays are split here:
         // text parts → `content`, image_url data URLs → `images` via
         // `extractImages()`. Tool history is fully wired (agent-tools wave):
         // assistant `tool_calls` → `ChatMessage.toolCalls`, and `role:"tool"`
         // turns → `.tool` messages carrying `tool_call_id`, so a chat template
         // that asserts call ↔ result pairing is satisfied. A malformed tool
         // block is a 400 (never a silent drop).
+        //
+        // The system and developer turns are then placed as on `/v1/responses`:
+        // the leading ones become the system prompt, which GenerateRequest
+        // prepends itself, and a later one stays at its position as user text,
+        // since Qwen3 / Gemma / other strict templates reject a second system
+        // turn.
+        let systemPrompt: String?
         let messages: [ChatMessage]
         do {
-            messages = try decodeOpenAIMessages(chatReq.messages, imageFiles: imageFiles)
+            (systemPrompt, messages) = MidConversationSystemFolding.fold(
+                try decodeOpenAIMessages(chatReq.messages, imageFiles: imageFiles), appendsToToolTurns: false)
         } catch let error as ToolHistoryDecodeError {
             return errorResponse(
                 status: .badRequest,
@@ -2820,10 +2838,17 @@ public actor HummingbirdServer {
         await markInFlight(modelID, true)
         defer { Task { [weak self] in await self?.markInFlight(modelID, false) } }
 
+        // A constrained generation is the JSON answer entire, and a think tag
+        // inside a string value is data, so it is not split (see
+        // `streamingChatResponse`). For any other, a template may open the
+        // `<think>` block in the prompt; put the tag back, or a turn cut off
+        // before `</think>` reads as an answer.
+        let splitsReasoning = genRequest.responseFormat == nil
+        let opensThink = splitsReasoning ? await engine.promptOpensThinkBlock(genRequest) : false
         // Hop into the engine actor to call generate, then iterate the returned stream.
         let stream = await engine.generate(genRequest)
         let box = ChunkIteratorBox(stream)
-        var fullText = ""
+        var fullText = opensThink ? LeadingThinkBlock.open : ""
         var finishReason = "stop"
         var completionTokens = 0
         // The terminal chunk's usage, kept whole so the cached-prompt figure
@@ -2891,10 +2916,8 @@ public actor HummingbirdServer {
         // convention) so external agents can filter the chain-of-thought
         // instead of receiving bare `<think>…</think>` inside `content`
         // (issue #30). Non-reasoning models are untouched: `reasoning` is
-        // nil and `content` is the full text. A constrained generation is the
-        // JSON answer entire, and a think tag inside a string value is data, so
-        // it is not split (see `streamingChatResponse`).
-        let (reasoning, rawAnswer): (String?, String) = genRequest.responseFormat == nil
+        // nil and `content` is the full text.
+        let (reasoning, rawAnswer): (String?, String) = splitsReasoning
             ? MessageSegmenter.splitReasoning(fullText)
             : (nil, fullText)
         // As in the stream, the answer starts at its first non-whitespace text.
@@ -3308,10 +3331,9 @@ public actor HummingbirdServer {
             // belongs here, exactly once, regardless of how this closure exits.
             defer { Task { await server.markInFlight(modelID, false) } }
 
-            // The batched path does not seed `startInReasoning` from the rendered
-            // prompt (that needs a `container.prepare` on the resident model, which
-            // must be serialised against the live cohort — a construction-wave
-            // concern). In-stream <think> tags are still split correctly.
+            // `startInReasoning` is never seeded here: when the prompt opened a
+            // <think> block, the seam starts the stream with the tag (see
+            // `BatchGenerationServing`).
             let stallTimeout = await server.stallTimeoutSeconds
             var splitter = ReasoningStreamSplitter(startInReasoning: false)
             var answerStart = AnswerStartTrimmer()
