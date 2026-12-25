@@ -3316,10 +3316,9 @@ public actor HummingbirdServer {
             // belongs here, exactly once, regardless of how this closure exits.
             defer { Task { await server.markInFlight(modelID, false) } }
 
-            // The batched path does not seed `startInReasoning` from the rendered
-            // prompt (that needs a `container.prepare` on the resident model, which
-            // must be serialised against the live cohort — a construction-wave
-            // concern). In-stream <think> tags are still split correctly.
+            // `startInReasoning` is never seeded here: when the prompt opened a
+            // <think> block, the seam starts the stream with the tag (see
+            // `BatchGenerationServing`).
             let stallTimeout = await server.stallTimeoutSeconds
             var splitter = ReasoningStreamSplitter(startInReasoning: false)
             var answerStart = AnswerStartTrimmer()

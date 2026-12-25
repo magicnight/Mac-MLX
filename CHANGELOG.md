@@ -175,8 +175,11 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   returned as reasoning.** With a template that opens the `<think>` block in
   the prompt, such as Qwen 3.5's, a reply that hit the token limit before
   `</think>` came back in `content` as if it were the answer. It is now in
-  `reasoning_content`, as in a stream. Replies served by continuous batching
-  are not covered yet.
+  `reasoning_content`, as in a stream.
+- **Concurrent chat requests keep reasoning out of the answer.** Two or more
+  chat requests at once are decoded together on some architectures. On that
+  path a model whose template opens the `<think>` block in the prompt, such
+  as the DeepSeek-R1 distills, streamed its whole reasoning as `content`.
 - **Changing the chat while a reply is still streaming no longer crashes the
   app.** With no MCP tools connected, pressing New Chat, regenerating,
   rewinding or deleting an earlier message during a reply ended the app with

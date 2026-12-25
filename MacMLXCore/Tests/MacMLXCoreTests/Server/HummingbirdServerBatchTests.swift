@@ -29,6 +29,7 @@ import Testing
 //   streamingBatchRequestHonorsIncludeUsage         : 20_800
 //   batchedAnswerStartsAtItsFirstText               : 23_600 (the 19_9xx
 //   batchedStreamedAnswerStartsAtItsFirstText       : 23_620  block is full)
+//   batchedTurnCutOffWhileThinkingHasNoAnswer       : 25_600, 25_620
 
 @Suite("HummingbirdServerBatch")
 struct HummingbirdServerBatchTests {
@@ -431,6 +432,25 @@ struct HummingbirdServerBatchTests {
 
         #expect(response.statusCode == 200)
         #expect(streamedContent(data) == "batch:m")
+        #expect(await seam.submittedModels() == ["m"], "the request must have been batched")
+    }
+
+    /// A row cut off while thinking: the seam starts the stream with the tag
+    /// the prompt opened, and nothing after it is an answer.
+    @Test(arguments: [(false, 25_600), (true, 25_620)])
+    func batchedTurnCutOffWhileThinkingHasNoAnswer(stream: Bool, port: Int) async throws {
+        let seam = StubBatchServing(leadingChunks: ["<think>", "The user "])
+        let server = HummingbirdServer(
+            engineProvider: { StubInferenceEngine(engineID: .mlxSwift) },
+            batchServing: seam)
+        let bound = try await server.start(preferredPort: port)
+        let url = try #require(URL(string: "http://127.0.0.1:\(bound)/v1/chat/completions"))
+        let (data, response) = try await postRaw(url, jsonObject: chatBody("m", stream: stream))
+        await server.stop()
+
+        #expect(response.statusCode == 200)
+        #expect(try stream ? streamedContent(data) == "" : chatContent(data) == "")
+        #expect(String(decoding: data, as: UTF8.self).contains("reasoning_content"))
         #expect(await seam.submittedModels() == ["m"], "the request must have been batched")
     }
 
