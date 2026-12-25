@@ -224,10 +224,16 @@ struct ParametersInspector: View {
                         .foregroundStyle(.orange)
                 }
 
+                if let problem = params.fileProblem {
+                    Text(problem)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+
                 Button("Reset to Defaults") {
                     params.resetToDefaults()
                 }
-                .disabled(params.parameters == .default)
+                .disabled(params.parameters == .default && params.fileProblem == nil)
             } footer: {
                 Text("Parameters persist per-model at ~/.mac-mlx/model-params/.")
                     .font(.caption2)
@@ -236,7 +242,8 @@ struct ParametersInspector: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Parameters")
-        // Reload stored values whenever the active model changes.
+        // Read the stored values when the panel opens and whenever the
+        // active model changes.
         .task(id: appState.coordinator.currentModel?.id) {
             await appState.parameters.loadForModel(appState.coordinator.currentModel?.id)
         }

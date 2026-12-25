@@ -86,6 +86,63 @@ func corruptFileFallsBackToDefault() async throws {
     #expect(loaded == .default)
 }
 
+@Test
+func readTellsAMissingFileFromAnUnreadableOne() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    #expect(try await store.read(for: "missing") == .default)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data("{".utf8).write(to: dir.appending(path: "bad.json", directoryHint: .notDirectory))
+    await #expect(throws: (any Error).self) { try await store.read(for: "bad") }
+}
+
+// MARK: - Merging one editor's changes into the file
+
+/// Differs from the defaults in every field.
+private let everyFieldChanged = ModelParameters(
+    temperature: 0.1, topP: 0.2, maxTokens: 3, systemPrompt: "s", adapterName: "a", alias: "b",
+    ttlSeconds: 4, templateKwargs: ["k": .bool(true)], draftModelID: "d", numDraftTokens: 5)
+
+@Test
+func mergeCarriesEveryChangedField() async throws {
+    // A new field must be added to `everyFieldChanged` and to the merge.
+    let changed = Mirror(reflecting: everyFieldChanged).children.map { String(describing: $0.value) }
+    let defaults = Mirror(reflecting: ModelParameters.default).children.map { String(describing: $0.value) }
+    for (field, original) in zip(changed, defaults) { #expect(field != original) }
+
+    #expect(everyFieldChanged.changes(since: .default, appliedTo: .default) == everyFieldChanged)
+    #expect(ModelParameters.default.changes(since: everyFieldChanged, appliedTo: everyFieldChanged) == .default)
+}
+
+@Test
+func mergeLeavesUnchangedFieldsAsStored() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try await store.save(everyFieldChanged, for: "m")
+
+    let merged = try await store.merge(ModelParameters(topP: 0.6), since: .default, for: "m")
+
+    var expected = everyFieldChanged
+    expected.topP = 0.6
+    #expect(merged == expected)
+    #expect(await store.load(for: "m") == expected)
+}
+
+@Test
+func mergeDoesNotReplaceAnUnreadableFile() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let url = dir.appending(path: "bad.json", directoryHint: .notDirectory)
+    try Data("{".utf8).write(to: url)
+
+    await #expect(throws: (any Error).self) {
+        try await store.merge(ModelParameters(topP: 0.6), since: .default, for: "bad")
+    }
+    #expect(try Data(contentsOf: url) == Data("{".utf8))
+}
+
 // MARK: - v0.5.1 fields (alias / ttlSeconds / templateKwargs)
 
 @Test

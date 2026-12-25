@@ -122,6 +122,26 @@ public struct ModelParameters: Codable, Hashable, Sendable {
             stream: true
         )
     }
+
+    /// `stored` with every field that differs between `base` and `self` set to
+    /// this value's.
+    public func changes(since base: ModelParameters, appliedTo stored: ModelParameters) -> ModelParameters {
+        var result = stored
+        func carry<Value: Equatable>(_ field: WritableKeyPath<ModelParameters, Value>) {
+            if self[keyPath: field] != base[keyPath: field] { result[keyPath: field] = self[keyPath: field] }
+        }
+        carry(\.temperature)
+        carry(\.topP)
+        carry(\.maxTokens)
+        carry(\.systemPrompt)
+        carry(\.adapterName)
+        carry(\.alias)
+        carry(\.ttlSeconds)
+        carry(\.templateKwargs)
+        carry(\.draftModelID)
+        carry(\.numDraftTokens)
+        return result
+    }
 }
 
 // MARK: - Store
@@ -145,22 +165,32 @@ public actor ModelParametersStore {
     /// Load the stored overrides for `modelID`. Returns `.default` if no
     /// file exists or the file is unreadable / corrupt.
     public func load(for modelID: String) async -> ModelParameters {
-        let url = fileURL(for: modelID)
-        guard let data = try? Data(contentsOf: url) else {
-            return .default
-        }
-        let decoder = JSONDecoder()
-        return (try? decoder.decode(ModelParameters.self, from: data)) ?? .default
+        (try? readFile(for: modelID)) ?? .default
+    }
+
+    /// Like `load(for:)`, but throws when the file exists and cannot be read,
+    /// so an editor does not mistake a broken file for the defaults.
+    public func read(for modelID: String) async throws -> ModelParameters {
+        try readFile(for: modelID)
     }
 
     /// Save `parameters` for `modelID`. Atomic write; creates parent dir
     /// on demand.
     public func save(_ parameters: ModelParameters, for modelID: String) async throws {
-        try ensureDirectory()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(parameters)
-        try data.write(to: fileURL(for: modelID), options: .atomic)
+        try write(parameters, for: modelID)
+    }
+
+    /// Write only what an editor changed between `base` and `edited`, on top
+    /// of what the file holds now, and return the result. Anything written to
+    /// the file since the editor read it is kept. Throws, leaving the file as
+    /// it is, when the file exists but cannot be read.
+    @discardableResult
+    public func merge(
+        _ edited: ModelParameters, since base: ModelParameters, for modelID: String
+    ) async throws -> ModelParameters {
+        let merged = edited.changes(since: base, appliedTo: try readFile(for: modelID))
+        try write(merged, for: modelID)
+        return merged
     }
 
     /// Remove stored overrides for `modelID`. Idempotent.
@@ -197,6 +227,20 @@ public actor ModelParametersStore {
     }
 
     // MARK: - Private
+
+    private func readFile(for modelID: String) throws -> ModelParameters {
+        let url = fileURL(for: modelID)
+        guard fileManager.fileExists(atPath: url.path) else { return .default }
+        return try JSONDecoder().decode(ModelParameters.self, from: Data(contentsOf: url))
+    }
+
+    private func write(_ parameters: ModelParameters, for modelID: String) throws {
+        try ensureDirectory()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(parameters)
+        try data.write(to: fileURL(for: modelID), options: .atomic)
+    }
 
     private func fileURL(for modelID: String) -> URL {
         // Model IDs contain "/" which would break the filesystem; encode.

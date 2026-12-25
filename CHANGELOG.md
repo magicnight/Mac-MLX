@@ -165,6 +165,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   brings yyjson 0.13.0.
 
 ### Fixed
+- **The Parameters panel no longer overwrites a parameter file edited by
+  hand.** Moving any control rewrote the whole file from the values read when
+  the model was loaded, so an `alias`, `ttlSeconds` or `templateKwargs` added
+  since then was lost. A save now writes only what was changed in the panel.
+  The file is read again when the panel opens and when the model is reloaded.
+  A file that cannot be read is left alone and the panel says so; it used to
+  be replaced with the defaults. A change made just before switching models
+  is no longer lost.
 - **`/v1/chat/completions` no longer drops instructions.** A message with the
   `developer` role, which OpenAI's newer clients send in place of `system`,
   was ignored without an error, and so was every `system` message after the
