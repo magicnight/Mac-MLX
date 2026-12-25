@@ -18,7 +18,8 @@ struct ChatTemplateReasoningTests {
         for (name, text) in files {
             try Data(text.utf8).write(to: dir.appendingPathComponent(name))
         }
-        return ChatTemplateReasoning.isRead(modelDirectory: dir, override: override)
+        return ChatTemplateReasoning.isRead(
+            by: ChatTemplateReasoning.templates(modelDirectory: dir, override: override))
     }
 
     private func config(_ template: Any) throws -> String {

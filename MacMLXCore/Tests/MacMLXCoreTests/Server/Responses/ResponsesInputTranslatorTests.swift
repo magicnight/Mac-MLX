@@ -85,7 +85,6 @@ struct ResponsesInputTranslatorTests {
         #expect(translation.droppedToolTypes == ["web_search"])
         #expect(translation.toolNames.entry(forExposedName: "wait_agent")?.namespace == "multi_agent_v1")
         #expect(translation.responseFormat == nil)
-        #expect(!translation.disablesThinking)
     }
 
     /// Codex replays a reasoning item with `summary` and an `encrypted_content`
@@ -427,13 +426,6 @@ struct ResponsesInputTranslatorTests {
         // Suppressed tools do not conflict.
         #expect(try rejection(["model": "m", "input": "hi", "tools": [function("f")], "tool_choice": "none",
                                "text": ["format": ["type": "json_object"]]]) == nil)
-    }
-
-    @Test
-    func reasoningEffortNoneOrMinimalDisablesThinking() throws {
-        #expect(try translate(["model": "m", "input": "hi", "reasoning": ["effort": "none"]]).disablesThinking)
-        #expect(try translate(["model": "m", "input": "hi", "reasoning": ["effort": "minimal"]]).disablesThinking)
-        #expect(try !translate(["model": "m", "input": "hi", "reasoning": ["effort": "high"]]).disablesThinking)
     }
 
     // MARK: Rejections

@@ -29,8 +29,6 @@ enum ResponsesInputTranslator {
         /// Maps a name the model calls back to the declared tool.
         let toolNames: ResponsesToolNameMap
         let responseFormat: ResponseFormat?
-        /// `reasoning.effort` asked for no thinking (`"none"` / `"minimal"`).
-        let disablesThinking: Bool
         /// The `type` of every hosted or unknown tool that was not offered, for
         /// the handler's debug log.
         let droppedToolTypes: [String]
@@ -106,7 +104,6 @@ enum ResponsesInputTranslator {
             tools: offersTools ? specs : nil,
             toolNames: toolNames,
             responseFormat: responseFormat,
-            disablesThinking: disablesThinking(request.reasoning),
             droppedToolTypes: dropped
         )
     }
@@ -528,14 +525,6 @@ enum ResponsesInputTranslator {
             return try ResponseFormatDecoder.decode(try chatResponseFormat(fromText: text))
         } catch let error as ResponseFormatError {
             throw TranslationError(message: error.description)
-        }
-    }
-
-    private static func disablesThinking(_ reasoning: JSONValue?) -> Bool {
-        guard case .object(let fields)? = reasoning else { return false }
-        switch string(fields["effort"]) {
-        case "none", "minimal": return true
-        default: return false
         }
     }
 

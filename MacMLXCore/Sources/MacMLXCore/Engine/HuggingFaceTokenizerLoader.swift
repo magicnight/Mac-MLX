@@ -40,9 +40,11 @@ struct HuggingFaceTokenizerLoader: TokenizerLoader, @unchecked Sendable {
             )
         }
         let template = resolution.resolved?.template
+        let templates = ChatTemplateReasoning.templates(modelDirectory: directory, override: template)
         return TokenizerBridge(
             upstream, chatTemplateOverride: template,
-            templateReadsReasoning: ChatTemplateReasoning.isRead(modelDirectory: directory, override: template))
+            templateReadsReasoning: ChatTemplateReasoning.isRead(by: templates),
+            templateEffort: ChatTemplateEffort(templates: templates))
     }
 }
 
@@ -60,13 +62,17 @@ struct TokenizerBridge: MLXLMCommon.Tokenizer, @unchecked Sendable {
     /// `reasoning_content` (see ``ChatTemplateReasoning``).
     let templateReadsReasoning: Bool
 
+    /// The reasoning efforts that template accepts.
+    private let templateEffort: ChatTemplateEffort
+
     init(
         _ upstream: any Tokenizers.Tokenizer, chatTemplateOverride: String? = nil,
-        templateReadsReasoning: Bool = false
+        templateReadsReasoning: Bool = false, templateEffort: ChatTemplateEffort = ChatTemplateEffort()
     ) {
         self.upstream = upstream
         self.chatTemplateOverride = chatTemplateOverride
         self.templateReadsReasoning = templateReadsReasoning
+        self.templateEffort = templateEffort
     }
 
     /// `addSpecialTokens: false` MUST mean no special tokens. Up to
@@ -159,7 +165,7 @@ struct TokenizerBridge: MLXLMCommon.Tokenizer, @unchecked Sendable {
                 truncation: false,
                 maxLength: nil,
                 tools: tools,
-                additionalContext: additionalContext)
+                additionalContext: templateEffort.resolving(additionalContext))
         } catch let tokenizerError as Tokenizers.TokenizerError {
             // The callers fall back to plain text on mlx-swift-lm's own error.
             if case .missingChatTemplate = tokenizerError {

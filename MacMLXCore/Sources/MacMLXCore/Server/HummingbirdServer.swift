@@ -122,6 +122,9 @@ private struct ChatCompletionRequest: Decodable, Sendable {
     /// would break clients that worked before this field was read), and
     /// unknown keys inside the object are ignored.
     let stream_options: StreamOptions?
+    /// OpenAI `reasoning_effort` (see `templateKwargs(for:effort:)`). Free-form,
+    /// so a value of another type is ignored rather than a 400.
+    let reasoning_effort: JSONValue?
 
     struct StreamOptions: Decodable, Sendable {
         let include_usage: Bool?
@@ -411,10 +414,10 @@ private struct OllamaGenerateRequest: Decodable, Sendable {
 ///
 /// Every other key is accepted and ignored (the synthesized decoder skips
 /// unknown keys): what Claude Code sends besides — `metadata`,
-/// `output_config` (its `effort` is not mapped), `context_management`,
-/// `safeguards`, `cache_control` on blocks — and the sampling fields macMLX
-/// does not honor here (`top_k`, `stop_sequences`, `service_tier`). A
-/// known-but-unhonored field never turns a request into a 400.
+/// `output_config` beyond its `effort`, `context_management`, `safeguards`,
+/// `cache_control` on blocks — and the sampling fields macMLX does not honor
+/// here (`top_k`, `stop_sequences`, `service_tier`). A known-but-unhonored
+/// field never turns a request into a 400.
 private struct AnthropicMessagesRequest: Decodable, Sendable {
     let model: String
     let max_tokens: Int?
@@ -438,6 +441,21 @@ private struct AnthropicMessagesRequest: Decodable, Sendable {
     /// reasoning as a `thinking` block, its text left empty when `display`
     /// is `"omitted"` (see `AnthropicThinkingReply`).
     let thinking: AnthropicThinking?
+    /// Anthropic `output_config`. Only its `effort` is read (see
+    /// `templateKwargs(for:effort:)`).
+    let output_config: AnthropicOutputConfig?
+}
+
+/// Anthropic `output_config`, decoded so that no shape of it is a 400: only
+/// `effort` is looked at, and one that cannot be read counts as absent.
+private struct AnthropicOutputConfig: Decodable, Sendable {
+    let effort: JSONValue?
+
+    private enum CodingKeys: String, CodingKey { case effort }
+
+    init(from decoder: Decoder) {
+        effort = try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(JSONValue.self, forKey: .effort)
+    }
 }
 
 /// Anthropic `thinking`: `{type:"enabled"|"adaptive"|"disabled",
@@ -1962,7 +1980,8 @@ public actor HummingbirdServer {
                 kv_group_size: legacy.kv_group_size,
                 quantized_kv_start: legacy.quantized_kv_start,
                 adapters: legacy.adapters,
-                stream_options: legacy.stream_options
+                stream_options: legacy.stream_options,
+                reasoning_effort: nil
             )
         }
 
@@ -2108,7 +2127,8 @@ public actor HummingbirdServer {
             }
         }
 
-        let configuredTemplateKwargs = await templateKwargs(for: chatReq.model)
+        let configuredTemplateKwargs = await templateKwargs(
+            for: chatReq.model, effort: chatReq.reasoning_effort)
         if responseFormat != nil, configuredTemplateKwargs?["enable_thinking"] == .bool(true) {
             await LogManager.shared.debug(
                 "response_format set: the per-model enable_thinking=true is overridden "
@@ -2795,15 +2815,35 @@ public actor HummingbirdServer {
         return kwargs
     }
 
+    /// The same with the reasoning effort a request asks for, which replaces a
+    /// configured one. The client's word goes along as it is: only the renderer
+    /// knows which words the model's template takes (``ChatTemplateEffort``).
+    /// The two lowest levels also switch thinking off. No level switches it
+    /// on: some clients send one with every request, and a user may have
+    /// turned thinking off for the model. A value that is no level is ignored,
+    /// like any field these endpoints do not honour.
+    func templateKwargs(for modelID: String, effort: JSONValue?) async -> [String: JSONValue]? {
+        let configured = await templateKwargs(for: modelID)
+        guard let effort, effort != .null else { return configured }
+        guard case .string(let word) = effort, let level = ReasoningEffort(word: word) else {
+            await LogManager.shared.debug("Ignoring an unknown reasoning effort in the request", category: .inference)
+            return configured
+        }
+        var kwargs = configured ?? [:]
+        kwargs[ReasoningEffort.templateKey] = effort
+        if level.disablesThinking { kwargs["enable_thinking"] = .bool(false) }
+        return kwargs
+    }
+
     /// The chat-template kwargs a request is rendered with. Under a
     /// `response_format` constraint the answer is JSON from its first byte, so a
     /// thinking-mode template (Qwen3's `enable_thinking`) would only open a
     /// `<think>` block the model can never close; `enable_thinking` is forced
     /// off so the model is put in answer mode — even over a per-model setting
     /// that turned it on, which the constraint could not honour anyway (the
-    /// caller logs that override). Only this switch is touched; a model whose
-    /// thinking is toggled some other way (`thinking`, `reasoning_effort`, …)
-    /// relies on the splitter bypass alone. A template without the switch
+    /// caller logs that override). Only this switch is touched: the
+    /// renderer drops an effort it conflicts with, and a model whose thinking
+    /// is toggled some other way relies on the splitter bypass alone. A template without the switch
     /// ignores the key. Everything else configured per model passes through
     /// unchanged; an unconstrained request is untouched.
     static func effectiveTemplateKwargs(
@@ -3572,7 +3612,7 @@ public actor HummingbirdServer {
             ? req.tools.map { $0.map { openAIToolSpec(fromAnthropic: $0) } }
             : nil
 
-        var kwargs = await templateKwargs(for: req.model)
+        var kwargs = await templateKwargs(for: req.model, effort: req.output_config?.effort)
         let thinkingType = req.thinking?.type
         if thinkingType == "disabled" {
             var disabled = kwargs ?? [:]

@@ -85,15 +85,9 @@ extension HummingbirdServer {
             maxTokens: responsesRequest.max_output_tokens ?? Self.defaultMaxOutputTokens,
             stream: responsesRequest.stream ?? false
         )
-        // `reasoning.effort` "none"/"minimal" switches a thinking template
-        // (Qwen3's `enable_thinking`) off over the per-model setting; any other
-        // effort leaves the model's default.
-        var configuredTemplateKwargs = await templateKwargs(for: model)
-        if translation.disablesThinking {
-            var kwargs = configuredTemplateKwargs ?? [:]
-            kwargs["enable_thinking"] = .bool(false)
-            configuredTemplateKwargs = kwargs
-        }
+        var effort: JSONValue?
+        if case .object(let reasoning)? = responsesRequest.reasoning { effort = reasoning["effort"] }
+        let configuredTemplateKwargs = await templateKwargs(for: model, effort: effort)
         let genRequest = GenerateRequest(
             model: model,
             messages: translation.messages,
