@@ -224,10 +224,16 @@ struct ParametersInspector: View {
                         .foregroundStyle(.orange)
                 }
 
+                if let problem = params.fileProblem {
+                    Text(problem)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+
                 Button("Reset to Defaults") {
                     params.resetToDefaults()
                 }
-                .disabled(params.parameters == .default)
+                .disabled(params.parameters == .default && params.fileProblem == nil)
             } footer: {
                 Text("Parameters persist per-model at ~/.mac-mlx/model-params/.")
                     .font(.caption2)

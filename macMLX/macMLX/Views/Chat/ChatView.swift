@@ -144,6 +144,11 @@ private struct ChatContent: View {
             ParametersInspector()
                 .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
         }
+        // The parameter file may have been edited while the panel was closed.
+        .onChange(of: showInspector) { _, isShown in
+            guard isShown else { return }
+            Task { await appState.parameters.loadForModel(appState.coordinator.currentModel?.id) }
+        }
         // Edit sheet (#11). Bound to viewModel.editingMessageID so any
         // right-click → Edit opens it; Save/Cancel dismiss.
         .sheet(
