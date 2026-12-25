@@ -6,15 +6,19 @@ enum ChatTemplateReasoning {
     /// The message key `MLXSwiftEngine.injectingReasoning` sets.
     static let key = "reasoning_content"
 
-    /// Whether the template the tokenizer loaded from `modelDirectory`
-    /// renders with reads ``key``: `override` when there is one, else the
-    /// checkpoint's own, looked up in the order swift-transformers does
-    /// (`chat_template.jinja`, `chat_template.json`, `tokenizer_config.json`).
-    /// Of several named templates every one must read it, since which is used
-    /// depends on the request. False when there is no readable template.
-    static func isRead(modelDirectory: URL, override: String?) -> Bool {
-        let templates = override.map { [$0] } ?? checkpointTemplates(modelDirectory)
-        return !templates.isEmpty && templates.allSatisfy { $0.contains(key) }
+    /// Whether `templates` read ``key``. Of several named templates every one
+    /// must, since which is used depends on the request. False for none.
+    static func isRead(by templates: [String]) -> Bool {
+        !templates.isEmpty && templates.allSatisfy { $0.contains(key) }
+    }
+
+    /// The templates the tokenizer loaded from `modelDirectory` may render
+    /// with: `override` when there is one, else the checkpoint's own, looked
+    /// up in the order swift-transformers does (`chat_template.jinja`,
+    /// `chat_template.json`, `tokenizer_config.json`). Empty when there is no
+    /// readable template.
+    static func templates(modelDirectory: URL, override: String?) -> [String] {
+        override.map { [$0] } ?? checkpointTemplates(modelDirectory)
     }
 
     private static func checkpointTemplates(_ directory: URL) -> [String] {

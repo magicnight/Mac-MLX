@@ -1,6 +1,6 @@
 # Reasoning effort per request: design
 
-Status: draft, waiting for approval. Scope: `/v1/chat/completions`, `/v1/responses`, `/v1/messages` (with `count_tokens`), and the one place prompts are rendered.
+Status: approved and implemented, 2026-12-25. Scope: `/v1/chat/completions`, `/v1/responses`, `/v1/messages` (with `count_tokens`), and the one place prompts are rendered.
 
 ## Why
 

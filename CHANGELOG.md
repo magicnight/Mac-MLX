@@ -23,6 +23,15 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   `macmlx run` or `macmlx serve`. The check weighs the weight files against
   physical memory only; it does not count what generation adds.
 
+- **A request can say how hard the model should think.**
+  `/v1/chat/completions` reads `reasoning_effort`, `/v1/responses` every
+  level of `reasoning.effort` and `/v1/messages` `output_config.effort`,
+  over the model's own setting. `none` and `minimal` switch thinking off
+  where the model can (Qwen, Gemma 4, GLM). A model with levels gets the
+  nearest one its chat template has: `xhigh` is `high` on gpt-oss. A model
+  without levels keeps its default, and a level never switches thinking on
+  for a model it was turned off for.
+
 ### Changed
 - **swift-jinja moves from 3.2.1 to 3.4.0.** 3.4.0 accepts a block tag's
   name as a variable name, which Qwen4's chat template needs (it loops with

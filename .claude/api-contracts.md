@@ -68,6 +68,17 @@ The Anthropic `/v1/messages` shape reports the same figure as
 that carries an `Origin` header (a cross-origin browser caller), because the
 figure is a prefix oracle against every cached prompt.
 
+**Reasoning effort.** `reasoning_effort` here, `reasoning.effort` on
+`/v1/responses` and `output_config.effort` on `/v1/messages` go into the
+template variables as `reasoning_effort`, over the per-model setting.
+Accepted: `none`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`;
+anything else is ignored, not a 400. `none`, `off` and `minimal` also set
+`enable_thinking=false`; no level sets it to true. `TokenizerBridge` then
+puts the level into the words the chat template quotes, nearest first and a
+tie going up (`low`, `medium`, `high` for a template that quotes fewer than
+two), and drops it when thinking is off and the template reads both
+variables. A template that does not read `reasoning_effort` ignores it.
+
 `max_completion_tokens` is accepted as the newer spelling of `max_tokens` and
 wins when both are present (the precedence mlx-lm's and vLLM's servers use).
 With neither, the budget is 32768 (`defaultMaxOutputTokens`, as on
@@ -165,7 +176,7 @@ Request (the fields acted on; anything else is accepted and ignored):
   `tool_choice: "none"` offers no tools; any other value offers all.
 - `text.format` is rebuilt as the chat `response_format` and decoded by
   `ResponseFormatDecoder`; with tools or images it is a 400, as on chat.
-- `reasoning.effort` `"none"`/`"minimal"` sets `enable_thinking=false`.
+- `reasoning.effort`: see "Reasoning effort" under chat completions.
 - `max_output_tokens` absent → 32768 (`defaultMaxOutputTokens`, shared with
   chat completions): Codex never sends it, and a thinking model spends 2048
   before its tool call. An explicit value is honored.
@@ -314,7 +325,9 @@ Request (the fields acted on):
   `display` is `"omitted"` (Claude Code's setting, and what Anthropic returns
   for it). `budget_tokens` is not enforced. Without `thinking`, reasoning is
   dropped.
-- Accepted and ignored: `metadata`, `output_config` (`effort` is not mapped),
+- `output_config.effort`: see "Reasoning effort" under chat completions.
+  `thinking: disabled` wins over it.
+- Accepted and ignored: `metadata`, the rest of `output_config`,
   `context_management`, `safeguards`, `cache_control`, `top_k`,
   `stop_sequences`, `service_tier`.
 - Body limit 64 MB (`anthropicBodyLimitBytes`), not the 2 MB route default
