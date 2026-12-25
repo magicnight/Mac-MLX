@@ -42,7 +42,9 @@ struct ReasoningEffortRenderingTests {
             """
     }
 
-    private func render(_ template: String, _ context: [String: JSONValue]) async throws -> String {
+    private func render(
+        _ template: String, _ context: [String: JSONValue], override: String? = nil
+    ) async throws -> String {
         let fixture = try #require(
             Bundle.module.url(
                 forResource: "ascii_bytelevel_chat_tokenizer", withExtension: nil, subdirectory: "Fixtures"))
@@ -51,6 +53,10 @@ struct ReasoningEffortRenderingTests {
         try FileManager.default.copyItem(at: fixture, to: directory)
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data(template.utf8).write(to: directory.appendingPathComponent("chat_template.jinja"))
+        if let override {
+            try Data(override.utf8).write(
+                to: directory.appendingPathComponent(ChatTemplateOverride.userOverrideFilename))
+        }
         let tokenizer = try await HuggingFaceTokenizerLoader().load(from: directory)
         let ids = try tokenizer.applyChatTemplate(
             messages: [["role": "user", "content": "Hi"]], tools: nil,
@@ -99,6 +105,29 @@ struct ReasoningEffortRenderingTests {
         #expect(try await render(Kind.closedList.rawValue, [:]) == "high")
         #expect(try await render(Kind.openText.rawValue, [:]) == "medium")
         #expect(try await render(Kind.closedList.rawValue, ["reasoning_effort": .null]) == "high")
+    }
+
+    /// One quoted word is accepted beside the three common ones.
+    @Test
+    func aSingleQuotedWordIsKept() async throws {
+        let template = "{%- if reasoning_effort == 'max' -%}deepest{%- else -%}{{- reasoning_effort -}}{%- endif -%}"
+        #expect(try await render(template, ["reasoning_effort": .string("max")]) == "deepest")
+        #expect(try await render(template, ["reasoning_effort": .string("medium")]) == "medium")
+    }
+
+    @Test
+    func doubleQuotedWordsCount() async throws {
+        let template = Kind.closedList.rawValue.replacing("'", with: "\"")
+        #expect(try await render(template, ["reasoning_effort": .string("max")]) == "xhigh")
+        #expect(try await render(template, ["reasoning_effort": .string("medium")]) == "high")
+    }
+
+    /// An override replaces the checkpoint's template, words included.
+    @Test
+    func theWordsAreThoseOfTheOverride() async throws {
+        let context: [String: JSONValue] = ["reasoning_effort": .string("max")]
+        #expect(try await render(
+            Kind.openText.rawValue, context, override: Kind.closedList.rawValue) == "xhigh")
     }
 
     /// A per-model value that is no level is the user's own.

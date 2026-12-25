@@ -85,8 +85,9 @@ extension HummingbirdServer {
             maxTokens: responsesRequest.max_output_tokens ?? Self.defaultMaxOutputTokens,
             stream: responsesRequest.stream ?? false
         )
-        let configuredTemplateKwargs = await templateKwargs(
-            for: model, effort: Self.effort(in: responsesRequest.reasoning))
+        var effort: JSONValue?
+        if case .object(let reasoning)? = responsesRequest.reasoning { effort = reasoning["effort"] }
+        let configuredTemplateKwargs = await templateKwargs(for: model, effort: effort)
         let genRequest = GenerateRequest(
             model: model,
             messages: translation.messages,

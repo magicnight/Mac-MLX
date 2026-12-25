@@ -75,8 +75,8 @@ Accepted: `none`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`;
 anything else is ignored, not a 400. `none`, `off` and `minimal` also set
 `enable_thinking=false`; no level sets it to true. `TokenizerBridge` then
 puts the level into the words the chat template quotes, nearest first and a
-tie going up (`low`, `medium`, `high` for a template that quotes fewer than
-two), and drops it when thinking is off and the template reads both
+tie going up (a template that quotes fewer than two is taken to accept
+`low`, `medium` and `high` as well), and drops it when thinking is off and the template reads both
 variables. A template that does not read `reasoning_effort` ignores it.
 
 `max_completion_tokens` is accepted as the newer spelling of `max_tokens` and
@@ -326,7 +326,8 @@ Request (the fields acted on):
   for it). `budget_tokens` is not enforced. Without `thinking`, reasoning is
   dropped.
 - `output_config.effort`: see "Reasoning effort" under chat completions.
-  `thinking: disabled` wins over it.
+  `thinking: disabled` wins over it where the template reads
+  `enable_thinking`.
 - Accepted and ignored: `metadata`, the rest of `output_config`,
   `context_management`, `safeguards`, `cache_control`, `top_k`,
   `stop_sequences`, `service_tier`.

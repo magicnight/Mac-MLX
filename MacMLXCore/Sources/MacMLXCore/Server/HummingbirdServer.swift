@@ -441,9 +441,21 @@ private struct AnthropicMessagesRequest: Decodable, Sendable {
     /// reasoning as a `thinking` block, its text left empty when `display`
     /// is `"omitted"` (see `AnthropicThinkingReply`).
     let thinking: AnthropicThinking?
-    /// Anthropic `output_config`. Only `effort` is read (see
-    /// `templateKwargs(for:effort:)`). Free-form, so no shape of it is a 400.
-    let output_config: JSONValue?
+    /// Anthropic `output_config`. Only its `effort` is read (see
+    /// `templateKwargs(for:effort:)`).
+    let output_config: AnthropicOutputConfig?
+}
+
+/// Anthropic `output_config`, decoded so that no shape of it is a 400: only
+/// `effort` is looked at, and one that cannot be read counts as absent.
+private struct AnthropicOutputConfig: Decodable, Sendable {
+    let effort: JSONValue?
+
+    private enum CodingKeys: String, CodingKey { case effort }
+
+    init(from decoder: Decoder) {
+        effort = try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(JSONValue.self, forKey: .effort)
+    }
 }
 
 /// Anthropic `thinking`: `{type:"enabled"|"adaptive"|"disabled",
@@ -2803,12 +2815,6 @@ public actor HummingbirdServer {
         return kwargs
     }
 
-    /// The `effort` of a Responses `reasoning` or Anthropic `output_config`.
-    static func effort(in settings: JSONValue?) -> JSONValue? {
-        guard case .object(let fields)? = settings else { return nil }
-        return fields["effort"]
-    }
-
     /// The same with the reasoning effort a request asks for, which replaces a
     /// configured one. The client's word goes along as it is: only the renderer
     /// knows which words the model's template takes (``ChatTemplateEffort``).
@@ -3606,7 +3612,7 @@ public actor HummingbirdServer {
             ? req.tools.map { $0.map { openAIToolSpec(fromAnthropic: $0) } }
             : nil
 
-        var kwargs = await templateKwargs(for: req.model, effort: Self.effort(in: req.output_config))
+        var kwargs = await templateKwargs(for: req.model, effort: req.output_config?.effort)
         let thinkingType = req.thinking?.type
         if thinkingType == "disabled" {
             var disabled = kwargs ?? [:]

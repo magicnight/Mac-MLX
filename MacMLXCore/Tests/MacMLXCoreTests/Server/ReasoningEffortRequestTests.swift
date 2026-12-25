@@ -114,11 +114,11 @@ struct ReasoningEffortRequestTests {
 
     @Test(arguments: Endpoint.allCases)
     func aLevelReachesTheTemplateAndTheTwoLowestSwitchThinkingOff(_ endpoint: Endpoint) async throws {
-        let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        let levels = ["none", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
         let sent = try await kwargs(endpoint, port: 25_800, bodies: levels.map { endpoint.body(effort: $0) })
         for (level, variables) in zip(levels, sent) {
             var expected: [String: JSONValue] = ["reasoning_effort": .string(level)]
-            if ["none", "minimal"].contains(level) { expected["enable_thinking"] = .bool(false) }
+            if ["none", "off", "minimal"].contains(level) { expected["enable_thinking"] = .bool(false) }
             #expect(variables == expected, "\(level)")
         }
     }
@@ -162,8 +162,14 @@ struct ReasoningEffortRequestTests {
     /// Fields these endpoints ignored whole before keep being served in any shape.
     @Test
     func anOutputConfigOfAnotherShapeIsServed() async throws {
-        var body = Endpoint.messages.body(effort: nil)
-        body["output_config"] = "x"
-        #expect(try await kwargs(.messages, port: 26_200, bodies: [body]) == [nil])
+        // Deeper than `JSONValue` decodes.
+        var schema: [String: Any] = ["type": "object"]
+        for _ in 0..<80 { schema = ["items": schema] }
+        let bodies = ["x", ["format": ["type": "json_schema", "schema": schema]]].map { (config: Any) in
+            var body = Endpoint.messages.body(effort: nil)
+            body["output_config"] = config
+            return body
+        }
+        #expect(try await kwargs(.messages, port: 26_200, bodies: bodies) == [nil, nil])
     }
 }

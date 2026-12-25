@@ -20,13 +20,14 @@ struct ChatTemplateEffort: Sendable {
             words = []
             return
         }
-        let quoted = ReasoningEffort.allCases.flatMap { level in
-            level.words.map { (level: level, word: $0) }
-        }.filter { entry in
-            templates.contains { $0.contains("'\(entry.word)'") || $0.contains("\"\(entry.word)\"") }
-        }
-        // A single word is a default, not a list (gpt-oss quotes `medium`).
-        words = quoted.count > 1 ? quoted : [ReasoningEffort.low, .medium, .high].map { ($0, "\($0)") }
+        let known = ReasoningEffort.allCases.flatMap { level in level.words.map { (level: level, word: $0) } }
+        let quoted = Set(known.map(\.word).filter { word in
+            templates.contains { $0.contains("'\(word)'") || $0.contains("\"\(word)\"") }
+        })
+        // A single word is no list (gpt-oss quotes its default, `medium`): it
+        // is accepted beside the three common ones.
+        let accepted = quoted.count > 1 ? quoted : quoted.union(["low", "medium", "high"])
+        words = known.filter { accepted.contains($0.word) }
     }
 
     /// The template variables with the effort made one the template accepts.

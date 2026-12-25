@@ -53,7 +53,7 @@ Applied to `reasoning_effort` wherever it came from, request or per-model settin
 
 1. The template does not mention `reasoning_effort`: nothing changes.
 2. `enable_thinking` is false and the template reads that too: drop the effort. Off wins, and Qwen4's conflict error goes away.
-3. Otherwise find the template's own words: the levels that appear in it as quoted strings. With fewer than two, assume `low`, `medium`, `high` (gpt-oss quotes only `medium`).
+3. Otherwise find the template's own words: the levels that appear in it as quoted strings. With fewer than two, assume `low`, `medium`, `high` besides (gpt-oss quotes only `medium`).
 4. A word the template has is passed on. Any other level becomes the nearest one on this scale: `none`/`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. A tie goes up.
 5. Text that is not a level is passed on unchanged, so a per-model setting for some other template still works.
 
