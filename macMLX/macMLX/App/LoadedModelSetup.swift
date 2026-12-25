@@ -17,10 +17,14 @@ struct LoadedModelSetup {
     let scanAdapters: @Sendable (URL) async -> [LocalAdapter]
 
     func run(for model: LocalModel) async {
+        // Setups can start in another order than the loads finished. Only the
+        // current model's parameters may end up in the view model; this one is
+        // set up again when it is next switched to.
+        guard coordinator.currentModel?.id == model.id else { return }
         await parameters.loadForModel(model.id)
 
-        // A newer load has taken over the view model, so what it holds belongs
-        // to that model. This one is set up again when it is next switched to.
+        // A newer load took over the view model in the meantime, so what it
+        // holds belongs to that model.
         guard parameters.currentModelID == model.id else { return }
         guard let adapterName = parameters.parameters.adapterName, !adapterName.isEmpty
         else { return }

@@ -36,7 +36,10 @@ struct LoadedModelSetupTests {
 
     /// Run the setup after every load. `beforeScan` gets the number of the
     /// scan, from 1, and can hold it.
-    private func install(beforeScan: @escaping @MainActor @Sendable (Int) async -> Void = { _ in }) {
+    @discardableResult
+    private func install(
+        beforeScan: @escaping @MainActor @Sendable (Int) async -> Void = { _ in }
+    ) -> @MainActor (LocalModel) async -> Void {
         let scans = ScanCounter()
         let adapters = ["lora-a", "lora-b"].map {
             LocalAdapter(
@@ -50,6 +53,7 @@ struct LoadedModelSetupTests {
                 return adapters
             })
         coordinator.onModelLoaded = { await setup.run(for: $0) }
+        return { await setup.run(for: $0) }
     }
 
     private func load(_ id: String) async {
@@ -94,6 +98,29 @@ struct LoadedModelSetupTests {
         #expect(await applied(to: "b") == ["lora-b"])
         #expect(await applied(to: "a") == [])
         #expect(panel.currentModelID == "b")
+    }
+
+    /// The first model's setup only starts once the second one is current and
+    /// set up. The panel must stay on the current model: chat sends what it
+    /// holds, adapter included.
+    @Test
+    func aSetupThatStartsLateLeavesThePanelOnTheCurrentModel() async throws {
+        let run = install()
+        let gate = AsyncGate()
+        coordinator.onModelLoaded = {
+            if $0.id == "a" { await gate.wait() }
+            await run($0)
+        }
+        let first = Task { await load("a") }
+        try await wait { gate.waiterCount == 1 }
+        await load("b")
+        gate.open()
+        await first.value
+
+        #expect(coordinator.currentModel?.id == "b")
+        #expect(panel.currentModelID == "b")
+        #expect(panel.parameters.adapterName == "lora-b")
+        #expect(await applied(to: "b") == ["lora-b"])
     }
 
     /// The first model's adapter is found once the second model is current.
