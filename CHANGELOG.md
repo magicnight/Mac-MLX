@@ -165,6 +165,18 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   brings yyjson 0.13.0.
 
 ### Fixed
+- **`/v1/chat/completions` no longer drops instructions.** A message with the
+  `developer` role, which OpenAI's newer clients send in place of `system`,
+  was ignored without an error, and so was every `system` message after the
+  first. Both roles are now read as on `/v1/responses`: the leading ones form
+  the system prompt, and a later one stays at its place in the conversation
+  as user text.
+- **A non-streaming chat reply cut off while the model was thinking is
+  returned as reasoning.** With a template that opens the `<think>` block in
+  the prompt, such as Qwen 3.5's, a reply that hit the token limit before
+  `</think>` came back in `content` as if it were the answer. It is now in
+  `reasoning_content`, as in a stream. Replies served by continuous batching
+  are not covered yet.
 - **Changing the chat while a reply is still streaming no longer crashes the
   app.** With no MCP tools connected, pressing New Chat, regenerating,
   rewinding or deleting an earlier message during a reply ended the app with

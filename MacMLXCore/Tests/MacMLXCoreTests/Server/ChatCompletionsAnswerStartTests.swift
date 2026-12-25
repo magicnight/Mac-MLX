@@ -16,6 +16,8 @@ import Testing
 ///   answerKeepsWhitespaceAfterItsFirstText          : 23_320
 ///   nonStreamingAnswerStartsAtItsFirstText          : 23_330
 ///   nonStreamingToolOnlyTurnHasNullContent          : 23_340
+///   nonStreamingTurnCutOffWhileThinkingIsReasoning  : 25_400
+///   nonStreamingConstrainedAnswerIsNotReasoning     : 25_410
 @Suite("ChatCompletionsAnswerStart")
 struct ChatCompletionsAnswerStartTests {
 
@@ -82,15 +84,16 @@ struct ChatCompletionsAnswerStartTests {
         return (server, try #require(URL(string: "http://127.0.0.1:\(bound)/v1/chat/completions")))
     }
 
-    private func post(_ url: URL, stream: Bool) async throws -> Data {
+    private func post(_ url: URL, stream: Bool, extra: [String: Any] = [:]) async throws -> Data {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
+        let body: [String: Any] = [
             "model": "stub-model",
             "messages": [["role": "user", "content": "Weather in Oslo?"]],
             "stream": stream,
-        ] as [String: Any])
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body.merging(extra) { $1 })
         let (data, response) = try await URLSession.shared.data(for: req)
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
         return data
@@ -173,5 +176,34 @@ struct ChatCompletionsAnswerStartTests {
         let message = try message(data)
         #expect(message["content"] is NSNull)
         #expect((message["tool_calls"] as? [[String: Any]])?.count == 1)
+    }
+
+    /// The prompt opened the think block and the token limit came before
+    /// `</think>`: no tag is in the text, and none of it is an answer.
+    @Test
+    func nonStreamingTurnCutOffWhileThinkingIsReasoning() async throws {
+        let engine = ThinkingStubEngine(chunks: ["The user asks", " about Oslo"])
+        let (server, url) = try await serve(engine, port: 25_400)
+        let data = try await post(url, stream: false)
+        await server.stop()
+
+        let message = try message(data)
+        #expect(message["content"] as? String == "")
+        #expect(message["reasoning_content"] as? String == "The user asks about Oslo")
+    }
+
+    /// A constrained answer is JSON from its first byte, whatever the prompt
+    /// opened.
+    @Test
+    func nonStreamingConstrainedAnswerIsNotReasoning() async throws {
+        let engine = ThinkingStubEngine(chunks: ["{\"a\":", "1}"])
+        let (server, url) = try await serve(engine, port: 25_410)
+        let data = try await post(
+            url, stream: false, extra: ["response_format": ["type": "json_object"]])
+        await server.stop()
+
+        let message = try message(data)
+        #expect(message["content"] as? String == "{\"a\":1}")
+        #expect(message["reasoning_content"] == nil)
     }
 }
