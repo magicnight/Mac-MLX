@@ -334,18 +334,20 @@ public final class EngineCoordinator {
     /// recent model no longer re-reads weights from disk.
     public func unload() async {
         guard let id = currentModelID else { return }
-        await pool.unload(id)
+        // Cleared before the wait: a model loaded while this one is being
+        // freed becomes the current one and must stay it.
         currentModelID = nil
         currentModel = nil
         status = .idle
         engineVersion = ""
+        await pool.unload(id)
         await logs.log("Engine unloaded", level: .info, category: .engine)
     }
 
-    /// Stream tokens for `request` against the active engine. Returns an
-    /// empty stream that finishes immediately if no model is loaded.
+    /// Stream tokens for `request` from the engine of the model it names.
+    /// The stream fails if that model is not loaded.
     public func generate(_ request: GenerateRequest) -> AsyncThrowingStream<GenerateChunk, Error> {
-        stream { $0.generate(request) }
+        stream(for: request.model) { $0.generate(request) }
     }
 
     /// `generate(_:)` for a chat turn: reasoning the chat template opened is
@@ -355,7 +357,7 @@ public final class EngineCoordinator {
     /// `status`, the pool's in-flight count and Stop all cover it.
     /// `Benchmark` keeps to `generate(_:)`, which adds no work to time.
     func generateMarkingReasoning(_ request: GenerateRequest) -> AsyncThrowingStream<GenerateChunk, Error> {
-        stream { $0.generateMarkingReasoning(request) }
+        stream(for: request.model) { $0.generateMarkingReasoning(request) }
     }
 
     /// ``generateMarkingReasoning(_:)`` as the MCP tool loop's model-turn
@@ -367,7 +369,7 @@ public final class EngineCoordinator {
                 // then relay chunks to the session's stream. Honour the yield
                 // result so a cancelled consumer stops the pull, and cancel
                 // this task on termination so Stop unwinds through here into
-                // the engine (mirrors `stream(from:)`'s own onTermination).
+                // the engine (mirrors `stream(for:from:)`'s own onTermination).
                 let task = Task { @MainActor in
                     do {
                         for try await chunk in self.generateMarkingReasoning(request) {
@@ -383,32 +385,27 @@ public final class EngineCoordinator {
         }
     }
 
-    /// The current model's engine, run through `start`, with the
-    /// coordinator's bookkeeping around it.
+    /// The engine of model `id`, run through `start`, with the coordinator's
+    /// bookkeeping around it. `id` need not be the current model: a tool loop
+    /// goes on with the model it began with after the user switched.
     private func stream(
+        for id: String,
         from start: @escaping @Sendable (any InferenceEngine) -> AsyncThrowingStream<GenerateChunk, Error>
     ) -> AsyncThrowingStream<GenerateChunk, Error> {
         let pool = self.pool
-        let currentID = self.currentModelID
         return AsyncThrowingStream { continuation in
             let task = Task { @MainActor in
-                guard let id = currentID else {
-                    // Nothing was ever current — no model to generate against.
-                    continuation.finish(throwing: EngineError.modelNotLoaded)
-                    return
-                }
                 guard let engine = await pool.engine(for: id) else {
-                    // Residency miss (P3-6): `id` was our current model but the
-                    // pool no longer has it resident — evicted under budget
-                    // pressure, or unloaded concurrently. Finish the stream as
-                    // not-loaded AND reconcile the observable state; otherwise
+                    // Residency miss (P3-6): the pool does not have `id`
+                    // resident — evicted under budget pressure, or unloaded
+                    // concurrently. Finish the stream as not-loaded AND
+                    // reconcile the observable state; otherwise
                     // `status` stays a stale `.ready` and the toolbar / menu bar
                     // keep showing a phantom current model that can't answer.
                     // Mirrors the failed-load reconcile in `load(_:)`.
-                    continuation.finish(throwing: EngineError.modelNotLoaded)
+                    continuation.finish(throwing: InferenceServiceError.modelNotLoaded(id))
                     // Reconcile ONLY when the missing model is still the
-                    // current one. In the stale-id race (this generation
-                    // captured id A, the user has since loaded healthy B)
+                    // current one. When the user has since loaded healthy B,
                     // touching `status` here would clobber B's `.ready` with
                     // a phantom error.
                     if self.currentModelID == id {
@@ -444,14 +441,16 @@ public final class EngineCoordinator {
                         }
                     }
                     continuation.finish()
-                    if let model = self.currentModel {
-                        self.status = .ready(model: model.id)
-                    } else {
-                        self.status = .idle
-                    }
+                    self.settleStatus()
                 } catch {
                     continuation.finish(throwing: error)
-                    self.status = .error(error.localizedDescription)
+                    // The status is the current model's; another one's failure
+                    // is reported by its stream alone.
+                    if self.currentModelID == id {
+                        self.status = .error(error.localizedDescription)
+                    } else {
+                        self.settleStatus()
+                    }
                 }
             }
             // POOL-2 (H7): propagate this stream's termination — including
@@ -463,6 +462,15 @@ public final class EngineCoordinator {
             continuation.onTermination = { @Sendable _ in
                 task.cancel()
             }
+        }
+    }
+
+    /// The status once a generation is over.
+    private func settleStatus() {
+        if let model = currentModel {
+            status = .ready(model: model.id)
+        } else {
+            status = .idle
         }
     }
 

@@ -14,6 +14,10 @@ actor StubPoolEngine: InferenceEngine {
     private(set) var status: EngineStatus = .idle
     private(set) var loadedModel: LocalModel?
     let version = "stub-pool-engine 1.0"
+    private let unloadGate: AsyncGate?
+
+    /// `unloadGate` holds `unload()`, as freeing a large model does.
+    init(unloadGate: AsyncGate? = nil) { self.unloadGate = unloadGate }
 
     func load(_ model: LocalModel) async throws {
         loadedModel = model
@@ -21,6 +25,7 @@ actor StubPoolEngine: InferenceEngine {
     }
 
     func unload() async throws {
+        await unloadGate?.wait()
         loadedModel = nil
         status = .idle
     }
