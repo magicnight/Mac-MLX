@@ -194,6 +194,11 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - **A model loaded while another is being unloaded stays loaded in the app.**
   Once the unload ended, the app showed no model, although the new one was in
   memory.
+- **Changing a model's LoRA adapter replaces the old one completely.** After
+  picking another adapter for a model that was still in memory and switching
+  back to it, the new adapter went on top of the old one, which stayed
+  active on every layer the new one does not cover. An adapter that does not
+  fit the model now leaves the base model instead of a mix of both.
 - **A request that the model's chat template refuses says why.** The
   template's own message, such as the list of values it accepts, was replaced
   with "The operation couldn't be completed", and the failure was reported as
