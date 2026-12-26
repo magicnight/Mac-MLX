@@ -453,7 +453,7 @@ final class ChatViewModel {
     /// append a placeholder assistant message, stream tokens into it,
     /// and persist when done. Shared by `send()` and `regenerate(from:)`.
     private func generate() async {
-        guard let currentModel = coordinator.currentModel else {
+        guard coordinator.currentModel != nil else {
             await LogManager.shared.warning(
                 "generate() aborted: no currentModel on coordinator",
                 category: .inference
@@ -462,6 +462,21 @@ final class ChatViewModel {
         }
 
         isGenerating = true
+
+        // Right after a switch the parameters shown can still be the previous
+        // model's. Waiting for the new ones is part of the generation: Stop
+        // ends it here too.
+        if parameters.currentModelID != coordinator.currentModel?.id {
+            let waiting = Task { await showCurrentModelsParameters() }
+            generationTask = waiting
+            await waiting.value
+            guard !waiting.isCancelled else { return }
+        }
+        guard let currentModel = coordinator.currentModel else {
+            // Unloaded while waiting.
+            isGenerating = false
+            return
+        }
 
         // Exclude UI-ephemeral tool-activity rows: the model sees clean
         // user/assistant history and the tool session grows its own tool
@@ -582,6 +597,15 @@ final class ChatViewModel {
             }
         }
         await generationTask?.value
+    }
+
+    /// Returns once `parameters` holds the current model's parameters, also
+    /// when another model becomes current meanwhile.
+    private func showCurrentModelsParameters() async {
+        while !Task.isCancelled, let model = coordinator.currentModel,
+              parameters.currentModelID != model.id {
+            await parameters.loadForModel(model.id)
+        }
     }
 
     /// Drive one user turn through the MCP tool loop (v0.6 wave 2). Consumes
