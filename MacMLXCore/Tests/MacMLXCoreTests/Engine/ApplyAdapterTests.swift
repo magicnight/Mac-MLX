@@ -36,6 +36,24 @@ struct ApplyAdapterTests {
         #expect(await bench.engine.currentAdapterID == "narrow")
     }
 
+    /// Switching back to a model applies its pinned adapter again. A layer in
+    /// training mode would drop inputs at random while generating.
+    @Test
+    func applyingAgainKeepsTheModelInEvaluationMode() async throws {
+        let bench = try await Bench()
+        defer { bench.removeFiles() }
+
+        let adapter = try bench.adapter("wide", layers: [0, 1], keys: ["first"], value: 1, dropout: 0.5)
+        try await bench.engine.applyAdapter(adapter)
+        #expect(await bench.modulesInTraining().isEmpty)
+        try await bench.engine.applyAdapter(adapter)
+        #expect(await bench.modulesInTraining().isEmpty)
+
+        let misfit = try bench.adapter("misfit", layers: [1], keys: ["third"], value: 2)
+        await #expect(throws: EngineError.self) { try await bench.engine.applyAdapter(misfit) }
+        #expect(await bench.modulesInTraining().isEmpty)
+    }
+
     /// The weights name a module the model does not have, which only shows
     /// once the adapter layers are in.
     @Test
@@ -97,12 +115,14 @@ private struct Bench {
     func removeFiles() { try? FileManager.default.removeItem(at: root) }
 
     /// An mlx-format adapter whose `lora_a` values are all `value`.
-    func adapter(_ name: String, layers: [Int], keys: [String], value: Float) throws -> LocalAdapter {
+    func adapter(
+        _ name: String, layers: [Int], keys: [String], value: Float, dropout: Float = 0
+    ) throws -> LocalAdapter {
         let directory = root.appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let config: [String: Any] = [
             "fine_tune_type": "lora", "num_layers": layers.count,
-            "lora_parameters": ["rank": 2, "scale": 1.0, "keys": keys] as [String: Any],
+            "lora_parameters": ["rank": 2, "scale": 1.0, "dropout": dropout, "keys": keys] as [String: Any],
         ]
         try JSONSerialization.data(withJSONObject: config)
             .write(to: directory.appending(path: "adapter_config.json"))
@@ -128,6 +148,12 @@ private struct Bench {
                 found[path] = loraA?[0, 0].item(Float.self) ?? .nan
             }
             return found
+        }
+    }
+
+    func modulesInTraining() async -> [String] {
+        await container.perform { context in
+            context.model.namedModules().filter(\.1.training).map(\.0)
         }
     }
 

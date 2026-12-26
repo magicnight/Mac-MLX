@@ -989,9 +989,10 @@ public actor MLXSwiftEngine: InferenceEngine {
             mlxDirectory = try await convertedDirectory(for: adapter)
         }
 
-        // Both steps run inside the ModelContainer so they serialise with any
-        // concurrent generation. The files are read first: an adapter that
-        // cannot be read leaves the model as it was.
+        // Both steps run inside the ModelContainer, which keeps them apart from
+        // another apply and from a generation's setup, though not from its
+        // decoding. The files are read first: an adapter that cannot be read
+        // leaves the model as it was.
         let lora: LoRAContainer
         do {
             lora = try await container.perform { _ in try LoRAContainer.from(directory: mlxDirectory) }
@@ -1030,8 +1031,8 @@ public actor MLXSwiftEngine: InferenceEngine {
     }
 
     /// Put the base layer back wherever `model` carries an adapter layer,
-    /// whichever adapter it came from. The base weights are never changed by
-    /// an adapter, so this restores the model as it was loaded.
+    /// whichever adapter it came from. The base weights are as they were loaded,
+    /// unless the adapter's file held weights of its own for the base model.
     private static func removeAdapterLayers(from model: any LanguageModel) {
         guard let layers = (model as? any LoRAModel)?.loraLayers else { return }
         let adapted = Set(
@@ -1043,6 +1044,9 @@ public actor MLXSwiftEngine: InferenceEngine {
         let everything = LoRAConfiguration(
             numLayers: layers.count, loraParameters: .init(keys: Array(adapted)))
         model.unload(adapter: LoRAContainer(configuration: everything, parameters: ModuleParameters()))
+        // The restored layers start in training mode, which an adapter put on
+        // them would take over: its dropout would run while generating.
+        model.train(false)
     }
 
     /// Convert a PEFT-format adapter to the mlx-native cache layout.
