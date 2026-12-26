@@ -186,39 +186,14 @@ public final class AppState {
         // persisted per-model temperature / top_p / system prompt were
         // all ignored. Hooking into EngineCoordinator.onModelLoaded
         // makes the overrides always active.
-        coordinator.onModelLoaded = { [parameters, adapterStore, coordinator, logs] model in
-            await parameters.loadForModel(model.id)
-
-            // v0.5+: if the user has a LoRA adapter pinned in this
-            // model's parameters, scan + apply it on top of the base
-            // model. Failures log + drop — the model still works
-            // text-only, just without the adapter.
-            let resolvedParams = await parameters.parameters
-            guard let adapterName = resolvedParams.adapterName,
-                  !adapterName.isEmpty
-            else { return }
-
-            let adaptersDir = DataRoot.macMLX("adapters")
-            let scanned = (try? await adapterStore.scan(adaptersDir)) ?? []
-            guard let adapter = scanned.first(where: { $0.name == adapterName }) else {
-                await logs.log(
-                    "LoRA adapter '\(adapterName)' configured for \(model.id) but not found under \(adaptersDir.path)",
-                    level: .warning,
-                    category: .engine
-                )
-                return
-            }
-            guard let engine = await coordinator.activeEngine else { return }
-            do {
-                try await engine.applyAdapter(adapter)
-            } catch {
-                await logs.log(
-                    "LoRA adapter '\(adapterName)' failed to apply: \(error.localizedDescription)",
-                    level: .error,
-                    category: .engine
-                )
-            }
-        }
+        let loadedModelSetup = LoadedModelSetup(
+            parameters: parameters,
+            coordinator: coordinator,
+            logs: logs,
+            adaptersDirectory: DataRoot.macMLX("adapters"),
+            scanAdapters: { [adapterStore] in (try? await adapterStore.scan($0)) ?? [] }
+        )
+        coordinator.onModelLoaded = { await loadedModelSetup.run(for: $0) }
 
         // Constructed last: the provider closure captures `self` so all
         // other stored properties must already be valid. Weak-self keeps
