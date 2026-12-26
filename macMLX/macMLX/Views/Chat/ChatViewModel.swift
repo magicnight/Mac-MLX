@@ -453,7 +453,7 @@ final class ChatViewModel {
     /// append a placeholder assistant message, stream tokens into it,
     /// and persist when done. Shared by `send()` and `regenerate(from:)`.
     private func generate() async {
-        guard let currentModel = coordinator.currentModel else {
+        guard coordinator.currentModel != nil else {
             await LogManager.shared.warning(
                 "generate() aborted: no currentModel on coordinator",
                 category: .inference
@@ -462,6 +462,25 @@ final class ChatViewModel {
         }
 
         isGenerating = true
+
+        // Right after a switch the parameters shown can still be the previous
+        // model's. Waiting for the new ones is part of the generation: Stop
+        // ends it here too. The model can change again meanwhile, so nothing
+        // from here to the start of the generation may wait.
+        let question = messages.last?.id
+        while let model = coordinator.currentModel, parameters.currentModelID != model.id {
+            let waiting = Task { await parameters.loadForModel(model.id) }
+            generationTask = waiting
+            await waiting.value
+            guard !waiting.isCancelled else { return }
+        }
+        guard let currentModel = coordinator.currentModel,
+              messages.contains(where: { $0.id == question }) else {
+            // The model was unloaded or the question deleted while waiting.
+            isGenerating = false
+            persist()
+            return
+        }
 
         // Exclude UI-ephemeral tool-activity rows: the model sees clean
         // user/assistant history and the tool session grows its own tool
@@ -513,21 +532,22 @@ final class ChatViewModel {
             return
         }
 
-        await LogManager.shared.info(
-            "Starting generation for \(currentModel.id) (messages=\(coreMessages.count), maxTokens=\(params.maxTokens))",
-            category: .inference
-        )
-
         let assistantMsg = UIChatMessage(role: .assistant, content: "", isGenerating: true)
         messages.append(assistantMsg)
         let assistantID = assistantMsg.id
 
+        // Asked for here, not in the task: the coordinator picks the engine of
+        // the model that is current now, the one the request was built for.
+        let stream = coordinator.generateMarkingReasoning(request)
         generationTask = Task { [weak self] in
             guard let self else { return }
+            await LogManager.shared.info(
+                "Starting generation for \(currentModel.id) (messages=\(coreMessages.count), maxTokens=\(params.maxTokens))",
+                category: .inference
+            )
             // Find the bubble by ID, never by index: rows can be deleted and
             // the whole conversation replaced while this reply streams.
             @MainActor func row() -> Int? { self.messages.firstIndex { $0.id == assistantID } }
-            let stream = self.coordinator.generateMarkingReasoning(request)
             var chunkCount = 0
             var totalChars = 0
             do {
@@ -595,13 +615,12 @@ final class ChatViewModel {
         request: GenerateRequest,
         model: LocalModel
     ) async {
-        await LogManager.shared.info(
-            "Starting tool-enabled generation for \(model.id) (messages=\(request.messages.count), tools=\(request.tools?.count ?? 0))",
-            category: .inference
-        )
-
         generationTask = Task { [weak self] in
             guard let self else { return }
+            await LogManager.shared.info(
+                "Starting tool-enabled generation for \(model.id) (messages=\(request.messages.count), tools=\(request.tools?.count ?? 0))",
+                category: .inference
+            )
 
             // Track the live assistant bubble by ID (not index): the loop
             // inserts tool rows between turns, which shifts indices. Nested

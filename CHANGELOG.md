@@ -178,6 +178,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   was loaded in the app before the first one was fully set up, the first
   model's adapter could be applied to the second, and the Parameters panel
   could stay on the first.
+- **The model in use stays in memory after quick switches.** When loads
+  overlapped, the protection from being unloaded under memory pressure could
+  stay on a model that was no longer in use, and the current one could be
+  unloaded instead.
+- **A message sent right after switching models uses the new model's
+  parameters.** Until the new model's parameter file had been read, chat
+  sent the previous model's system prompt, sampling settings and LoRA
+  adapter. It now waits for the file.
 - **A request that the model's chat template refuses says why.** The
   template's own message, such as the list of values it accepts, was replaced
   with "The operation couldn't be completed", and the failure was reported as
