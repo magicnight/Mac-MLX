@@ -15,6 +15,7 @@ struct ChatModelSwitchTests {
     private let panel: ParametersViewModel
     private let coordinator: EngineCoordinator
     private let chat: ChatViewModel
+    private let conversations: ConversationStore
 
     /// Model "a" is loaded and set up; reading "b"'s parameters is held.
     init() async throws {
@@ -36,10 +37,9 @@ struct ChatModelSwitchTests {
         let engine = self.engine
         coordinator = EngineCoordinator(logs: LogManager(store: logs), engineFactory: { _ in engine })
         coordinator.onModelLoaded = { await panel.loadForModel($0.id) }
-        chat = ChatViewModel(
-            coordinator: coordinator,
-            store: ConversationStore(directory: scratch.appendingPathComponent("conversations", isDirectory: true)),
-            parameters: panel)
+        conversations = ConversationStore(
+            directory: scratch.appendingPathComponent("conversations", isDirectory: true))
+        chat = ChatViewModel(coordinator: coordinator, store: conversations, parameters: panel)
         await load("a")
     }
 
@@ -106,6 +106,54 @@ struct ChatModelSwitchTests {
 
         #expect(engine.requests.isEmpty)
         #expect(chat.messages.map(\.content) == ["Q"])
+        #expect(!chat.isGenerating)
+    }
+
+    /// The earlier question must not be answered in place of the deleted one.
+    @Test
+    func deletingTheQuestionWhileItWaitsSendsNothing() async throws {
+        chat.messages = [UIChatMessage(role: .user, content: "Earlier")]
+        let switching = Task { await load("b") }
+        try await wait { gate.waiterCount == 1 }
+        chat.inputText = "Q"
+        let sending = Task { await chat.send() }
+        try await wait { chat.messages.count == 2 }
+        chat.delete(try #require(chat.messages.last?.id))
+        gate.open()
+        await sending.value
+        await switching.value
+
+        #expect(engine.requests.isEmpty)
+        #expect(chat.messages.map(\.content) == ["Earlier"])
+        #expect(!chat.isGenerating)
+    }
+
+    @Test
+    func unloadingWhileAMessageWaitsKeepsTheQuestion() async throws {
+        let (switching, sending) = try await sendDuringSwitch()
+        await coordinator.unload()
+        gate.open()
+        await sending.value
+        await switching.value
+
+        #expect(engine.requests.isEmpty)
+        #expect(!chat.isGenerating)
+        // The save is fire-and-forget; the suite's time limit ends the wait.
+        while try await conversations.list().first?.messages.map(\.content) != ["Q"] {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Stop right after sending, before the reply has been asked for.
+    @Test
+    func stoppingRightAfterSendingShowsNoReply() async throws {
+        chat.inputText = "Q"
+        let sending = Task { await chat.send() }
+        while chat.messages.isEmpty { await Task.yield() }
+        chat.stopGeneration()
+        await sending.value
+
+        #expect(!chat.messages.contains { $0.content == "Hi." })
         #expect(!chat.isGenerating)
     }
 }
