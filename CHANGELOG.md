@@ -186,6 +186,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   parameters.** Until the new model's parameter file had been read, chat
   sent the previous model's system prompt, sampling settings and LoRA
   adapter. It now waits for the file.
+- **A reply that uses MCP tools is finished by the model that began it.**
+  When the model was switched while a tool was running, the rest of the reply
+  came from the new model with the previous one's system prompt, sampling
+  settings and LoRA adapter. If the first model is no longer loaded, the
+  reply now ends with an error that says so.
+- **A model loaded while another is being unloaded stays loaded in the app.**
+  Once the unload ended, the app showed no model, although the new one was in
+  memory.
 - **A request that the model's chat template refuses says why.** The
   template's own message, such as the list of values it accepts, was replaced
   with "The operation couldn't be completed", and the failure was reported as

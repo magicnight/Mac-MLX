@@ -536,8 +536,8 @@ final class ChatViewModel {
         messages.append(assistantMsg)
         let assistantID = assistantMsg.id
 
-        // Asked for here, not in the task: the coordinator picks the engine of
-        // the model that is current now, the one the request was built for.
+        // Asked for here, not in the task: the log call there waits first, and
+        // the model could be unloaded meanwhile.
         let stream = coordinator.generateMarkingReasoning(request)
         generationTask = Task { [weak self] in
             guard let self else { return }
