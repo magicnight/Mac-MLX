@@ -72,6 +72,10 @@ public final class EngineCoordinator {
     /// detection-only engine).
     private var currentModelID: String?
 
+    /// The model ``pinCurrentModel()`` pinned last, and its latest run.
+    private var pinnedModelID: String?
+    private var pinTask: Task<Void, Never>?
+
     /// Current active engine, exposed to lifecycle consumers like the
     /// HummingbirdServer that need an `any InferenceEngine` reference.
     /// Async because the pool is an actor — callers must `await`.
@@ -227,9 +231,6 @@ public final class EngineCoordinator {
                     level: .warning, category: .engine)
             }
         }
-        // POOL-1: remember who was current before this swap so we can
-        // unpin them once the new model is successfully pinned.
-        let previousModelID = currentModelID
         status = .loading(model: model.id)
         await logs.log("Loading model: \(model.id)", level: .info, category: .engine)
         do {
@@ -256,23 +257,13 @@ public final class EngineCoordinator {
             currentModel = model
             currentModelID = model.id
             status = .ready(model: model.id)
+            await pinCurrentModel()
             await refreshEngineVersion()
             await logs.log("Model loaded: \(model.id)", level: .info, category: .engine)
             // Fire the post-load hook so AppState can rehydrate per-model
             // state (e.g. Parameters Inspector overrides) even if the
             // user never opens the Inspector view.
             await onModelLoaded?(model)
-
-            // POOL-1: pin the newly-active model so the pool's LRU/budget
-            // eviction never reclaims the model the GUI currently treats
-            // as current, then unpin whichever model was previously
-            // current (if different) — only the single active model is
-            // GUI-pinned at a time; other resident models stay eligible
-            // for eviction under pressure.
-            await pool.setPinned(model.id, true)
-            if let previousModelID, previousModelID != model.id {
-                await pool.setPinned(previousModelID, false)
-            }
             return .success(())
         } catch {
             status = .error(error.localizedDescription)
@@ -299,6 +290,26 @@ public final class EngineCoordinator {
             }
             return .failure(error)
         }
+    }
+
+    /// POOL-1: pin the current model so the pool's LRU/budget eviction never
+    /// reclaims it, and unpin the one pinned here before, which becomes
+    /// eligible again. Loads can overlap, so runs go one at a time and each
+    /// reads what is current then: the last one always sees the final state.
+    private func pinCurrentModel() async {
+        let previous = pinTask
+        let task = Task {
+            await previous?.value
+            guard let current = currentModelID else { return }
+            let old = pinnedModelID
+            pinnedModelID = current
+            await pool.setPinned(current, true)
+            if let old, old != current {
+                await pool.setPinned(old, false)
+            }
+        }
+        pinTask = task
+        await task.value
     }
 
     /// Blow away the prompt cache — both hot and cold tiers. Exposed
