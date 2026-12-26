@@ -36,7 +36,7 @@ protocol BenchmarkEngineProviding: AnyObject, Sendable {
     @discardableResult
     func load(_ model: LocalModel, adapter: LocalAdapter?) async -> Result<Void, Error>
 
-    /// Stream tokens for `request` against the active engine.
+    /// Stream tokens for `request` from the engine of the model it names.
     func generate(_ request: GenerateRequest) -> AsyncThrowingStream<GenerateChunk, Error>
 }
 

@@ -369,7 +369,7 @@ public final class EngineCoordinator {
                 // then relay chunks to the session's stream. Honour the yield
                 // result so a cancelled consumer stops the pull, and cancel
                 // this task on termination so Stop unwinds through here into
-                // the engine (mirrors `stream(from:)`'s own onTermination).
+                // the engine (mirrors `stream(for:from:)`'s own onTermination).
                 let task = Task { @MainActor in
                     do {
                         for try await chunk in self.generateMarkingReasoning(request) {
