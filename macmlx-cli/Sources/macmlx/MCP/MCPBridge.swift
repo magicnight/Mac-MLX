@@ -87,6 +87,12 @@ public actor MCPBridge {
     /// share one store.
     private let paramStore: ModelParametersStore
     private var engine: (any InferenceEngine)?
+    /// The last call to choose the model. Clients send tool calls in
+    /// parallel; each waits for the one before it to have its model loaded.
+    private var turn: Task<Void, Error>?
+    /// Chats replying on the loaded model. Another is loaded once they are done.
+    private var replying = 0
+    private var onIdle: CheckedContinuation<Void, Never>?
 
     public init(
         library: ModelSource,
@@ -132,6 +138,7 @@ public actor MCPBridge {
         system: String?
     ) async throws -> String {
         let engine = try await engine(for: model)
+        defer { replyEnded() }
 
         var chatMessages = messages.compactMap { wire -> ChatMessage? in
             guard let role = MessageRole(rawValue: wire.role) else { return nil }
@@ -180,7 +187,9 @@ public actor MCPBridge {
     /// First `chat` call constructs the engine via `engineFactory`
     /// (which honours `Settings.preferredEngine`); subsequent calls
     /// reuse the same engine instance and only re-`load` when the
-    /// requested model differs from the currently-loaded one.
+    /// requested model differs from the currently-loaded one. The model
+    /// stays until the caller calls `replyEnded()`, which it must if this
+    /// returns.
     private func engine(for modelID: String) async throws -> any InferenceEngine {
         let models = try await library.scan()
         guard let local = models.first(where: { $0.id == modelID || $0.displayName == modelID }) else {
@@ -190,11 +199,26 @@ public actor MCPBridge {
         let engine = try (self.engine ?? engineFactory())
         self.engine = engine
 
-        let current = await engine.loadedModel
-        if current?.id != local.id {
-            try await engine.load(local)
+        // Nothing suspends from reading `turn` to setting it.
+        let previous = turn
+        let mine = Task {
+            _ = await previous?.result
+            if await engine.loadedModel?.id != local.id {
+                if replying > 0 { await withCheckedContinuation { onIdle = $0 } }
+                try await engine.load(local)
+            }
+            replying += 1
         }
+        turn = mine
+        try await mine.value
         return engine
+    }
+
+    private func replyEnded() {
+        replying -= 1
+        guard replying == 0 else { return }
+        onIdle?.resume()
+        onIdle = nil
     }
 }
 

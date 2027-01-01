@@ -199,6 +199,22 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   back to it, the new adapter went on top of the old one, which stayed
   active on every layer the new one does not cover. An adapter that does not
   fit the model now leaves the base model instead of a mix of both.
+- **A reply keeps the LoRA adapter it began with.** Switching models, a chat
+  message or an API request could change the adapter while another reply was
+  running on the same model. The rest of that reply came from other weights,
+  and the prompt cache could keep the mixed state and use it for later
+  replies. A request that needs another adapter now waits until the running
+  replies end; replies on the same adapter still run side by side. An API
+  request that names no adapter is no longer batched while one is on, where
+  it got the adapter's output. After editing an adapter's files, unload the
+  model and load it again: switching to it no longer reads them anew. "Clear
+  All KV Caches" in Settings removes mixed entries an older version stored.
+- **A model that finishes loading late no longer replaces a newer one.** When
+  a model was unloaded or another one loaded in the meantime, the late one
+  took its place anyway.
+- **`macmlx mcp serve` handles `chat` calls that arrive together.** Calls for
+  one model load it once. A call for another model waits for the replies under
+  way, where it used to take the model away from them.
 - **A request that the model's chat template refuses says why.** The
   template's own message, such as the list of values it accepts, was replaced
   with "The operation couldn't be completed", and the failure was reported as

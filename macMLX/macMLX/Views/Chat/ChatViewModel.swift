@@ -502,7 +502,7 @@ final class ChatViewModel {
             // engine.applyAdapter, fired once on model load — the Inspector's own
             // adapter picker only updates this persisted value, it never live-
             // applies). Without this, every request defaulted `adapters` to nil,
-            // so the FIRST chat turn's `reconcileAdapter` saw `decide(pinned, nil)
+            // so the FIRST chat turn's `holdAdapter` saw `decide(pinned, nil)
             // == .reloadOnly` and silently reloaded the base model out from under
             // the pin (regression: multi-second reload + adapter silently shed
             // while the UI kept showing it as active). Mirroring the pin name here
@@ -512,7 +512,7 @@ final class ChatViewModel {
             //
             // Failed-pin edge: whether `onModelLoaded`'s apply actually succeeded
             // isn't tracked anywhere ChatViewModel can read, so this always sends
-            // the persisted name. If the adapter is missing/broken, `reconcileAdapter`
+            // the persisted name. If the adapter is missing/broken, `holdAdapter`
             // now retries applying it on EVERY turn and — should it still fail —
             // surfaces `EngineError.adapterApplyFailed` as a visible per-request
             // error in the chat bubble, rather than the previous silent fallback to

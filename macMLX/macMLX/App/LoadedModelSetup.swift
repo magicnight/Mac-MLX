@@ -5,6 +5,9 @@ import MacMLXCore
 /// the model's stored parameters into the Inspector's view model, then apply
 /// the LoRA adapter pinned in them.
 ///
+/// The adapter is a head start: the engine leaves a model that is in use as it
+/// is, and the next chat message, which names the adapter, has it put on.
+///
 /// Loads can overlap, and every step here waits, so another model may have
 /// become current by the time one returns.
 @MainActor

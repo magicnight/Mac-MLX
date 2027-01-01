@@ -247,11 +247,6 @@ public final class EngineCoordinator {
             // LoRAContainer.from(directory:) + auto-PEFT-conversion.
             if let adapter {
                 try await engine.applyAdapter(adapter)
-                await logs.log(
-                    "LoRA adapter applied: \(adapter.name) (format=\(adapter.format.rawValue))",
-                    level: .info,
-                    category: .engine
-                )
             }
 
             currentModel = model
