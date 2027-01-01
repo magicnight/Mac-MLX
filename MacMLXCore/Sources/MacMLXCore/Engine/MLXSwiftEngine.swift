@@ -2,6 +2,7 @@ import Foundation
 import MLX
 import MLXLLM
 import MLXLMCommon
+import MLXNN
 import MLXVLM
 
 // MARK: - Sendable-box helpers
@@ -305,9 +306,8 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// (Track E per-request adapter hot-swap), or nil when the base model is
     /// resident with no adapter. `reconcileAdapter` compares this to a request's
     /// `adapters` to decide keep / apply / reload. Reset to nil by every
-    /// `load(_:)` / `unload()` — a fresh model container carries no adapter, and
-    /// mlx-swift-lm's `LanguageModel.load(adapter:)` is additive-only (no unapply),
-    /// so a base-model reload is the reliable way to shed a resident adapter.
+    /// `load(_:)` / `unload()`, since a fresh model container carries no adapter,
+    /// and by an `applyAdapter` that fails after taking the previous one off.
     private var loadedAdapterID: String?
 
     /// Fast-fail re-entrancy guard for the speculative decoding path (D1)
@@ -960,7 +960,9 @@ public actor MLXSwiftEngine: InferenceEngine {
         return ids
     }
 
-    /// Apply a LoRA adapter (v0.5+) to the currently-loaded model.
+    /// Apply a LoRA adapter (v0.5+) to the currently-loaded model, in place of
+    /// the one it carries, if any. If the new one does not fit the model, the
+    /// base model is left without an adapter.
     ///
     /// PEFT-format adapters are auto-converted to mlx-native format
     /// via `LoRAAdapterConverter`, with the conversion output cached
@@ -987,37 +989,64 @@ public actor MLXSwiftEngine: InferenceEngine {
             mlxDirectory = try await convertedDirectory(for: adapter)
         }
 
-        // Hand the mlx-format directory to LoRAContainer.from then
-        // load it into the model. Both calls happen inside the
-        // ModelContainer's actor so we serialise correctly with any
-        // concurrent generation.
+        // Both steps run inside the ModelContainer, which keeps them apart from
+        // another apply and from a generation's setup, though not from its
+        // decoding. The files are read first: an adapter that cannot be read
+        // leaves the model as it was.
+        let lora: LoRAContainer
         do {
-            try await container.perform { context in
-                let loraContainer = try LoRAContainer.from(directory: mlxDirectory)
-                try context.model.load(adapter: loraContainer)
-            }
+            lora = try await container.perform { _ in try LoRAContainer.from(directory: mlxDirectory) }
         } catch {
             throw EngineError.adapterApplyFailed(reason: error.localizedDescription)
         }
+        do {
+            try await container.perform { context in
+                // The model may carry another adapter: the app applies the
+                // pinned one again whenever a resident model is switched to,
+                // and the pin may have changed. `load(adapter:)` replaces the
+                // old one only on the layers the new one covers.
+                Self.removeAdapterLayers(from: context.model)
+                do {
+                    try context.model.load(adapter: lora)
+                } catch {
+                    // It can fail with its layers already in place.
+                    Self.removeAdapterLayers(from: context.model)
+                    throw error
+                }
+            }
+        } catch {
+            loadedAdapterID = nil
+            throw EngineError.adapterApplyFailed(reason: error.localizedDescription)
+        }
 
-        // Track E: record the resident adapter's identity. Without this, a GUI /
-        // direct `applyAdapter` (AppState auto-pin, EngineCoordinator) left
-        // `loadedAdapterID` nil even though adapted weights are live — so a later
-        // request's `reconcileAdapter` saw `current: nil` and (a) never shed the
-        // adapter for `adapters: nil` (`.decide(nil, nil) == .keep`), (b) treated a
-        // DIFFERENT adapter as `.applyOnly` (additive → double-stacking), and (c)
-        // left `bypassPromptCache` false so base and adapted caches shared a key.
-        // `applyAdapter` is only ever invoked on an adapter-free base (the GUI
-        // applies right after a fresh load; `reconcileAdapter` reloads the base
-        // before its `.reloadThenApply`), so recording the id here — not merging —
-        // is correct, and a DIFFERENT resident adapter always routes through the
-        // reload-base-then-apply path in `reconcileAdapter`.
+        // Track E: record the resident adapter's identity, which
+        // `reconcileAdapter` compares with each request's `adapters` and which
+        // keeps adapted turns out of the prompt cache.
         loadedAdapterID = adapter.name
 
         await LogManager.shared.info(
             "LoRA adapter applied: \(adapter.name) (format=\(adapter.format.rawValue))",
             category: .inference
         )
+    }
+
+    /// Put the base layer back wherever `model` carries an adapter layer,
+    /// whichever adapter it came from. The base weights are as they were loaded,
+    /// unless the adapter's file held weights of its own for the base model.
+    private static func removeAdapterLayers(from model: any LanguageModel) {
+        guard let layers = (model as? any LoRAModel)?.loraLayers else { return }
+        let adapted = Set(
+            layers.flatMap { layer in
+                layer.namedModules().filter { $0.1 is any LoRALayer }.map(\.0)
+            })
+        guard !adapted.isEmpty else { return }
+        // `unload` reads only which layers and modules to look at.
+        let everything = LoRAConfiguration(
+            numLayers: layers.count, loraParameters: .init(keys: Array(adapted)))
+        model.unload(adapter: LoRAContainer(configuration: everything, parameters: ModuleParameters()))
+        // The restored layers start in training mode, which an adapter put on
+        // them would take over: its dropout would run while generating.
+        model.train(false)
     }
 
     /// Convert a PEFT-format adapter to the mlx-native cache layout.
@@ -1052,10 +1081,9 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// function (no I/O, no MLX) so the keep/apply/reload state machine is
     /// unit-testable without loading a model — mirrors `DraftContainerAction`.
     ///
-    /// mlx-swift-lm's `LanguageModel.load(adapter:)` is additive-only (there is no
-    /// "unapply"), so shedding or swapping a resident adapter requires reloading
-    /// the base model first — matching mlx-lm's server, which reloads on any
-    /// (model, adapter) change and treats an unchanged pairing as a no-op.
+    /// Shedding or swapping a resident adapter reloads the base model first,
+    /// matching mlx-lm's server, which reloads on any (model, adapter) change and
+    /// treats an unchanged pairing as a no-op.
     enum AdapterAction: Equatable {
         /// Resident adapter already matches (including both nil) — do nothing.
         case keep
@@ -1834,7 +1862,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         }
         // Track E: bring the resident LoRA adapter in line with this request
         // BEFORE capturing the container — `reconcileAdapter` may reload the base
-        // model (the only reliable way to shed/swap an additive-only adapter), so
+        // model (how it sheds or swaps an adapter), so
         // a stale `support`/`container` captured earlier would point at the old
         // container. A no-op in the common case (no adapter, or unchanged).
         do {
