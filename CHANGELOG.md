@@ -211,8 +211,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   All KV Caches" in Settings removes mixed entries an older version stored.
 - **A model that finishes loading late no longer replaces a newer one.** When
   a model was unloaded or another one loaded in the meantime, the late one
-  took its place anyway. `macmlx mcp serve` now also loads a model once when
-  several `chat` calls ask for it at the same time.
+  took its place anyway.
+- **`macmlx mcp serve` handles `chat` calls that arrive together.** Calls for
+  one model load it once. A call for another model waits for the replies under
+  way, where it used to take the model away from them.
 - **A request that the model's chat template refuses says why.** The
   template's own message, such as the list of values it accepts, was replaced
   with "The operation couldn't be completed", and the failure was reported as

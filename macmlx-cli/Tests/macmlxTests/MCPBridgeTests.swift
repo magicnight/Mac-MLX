@@ -52,7 +52,8 @@ actor StubEngine: InferenceEngine {
 }
 
 /// An engine whose load takes a while and gives up when another load starts
-/// meanwhile, as `MLXSwiftEngine`'s does.
+/// meanwhile, as `MLXSwiftEngine`'s does. It replies with the id of the model
+/// loaded, and fails if that is not the one asked for from start to end.
 actor SlowLoadingEngine: InferenceEngine {
     nonisolated let engineID: EngineID = .mlxSwift
     nonisolated let version = "stub-1.0"
@@ -75,9 +76,22 @@ actor SlowLoadingEngine: InferenceEngine {
 
     nonisolated func generate(_ request: GenerateRequest) -> AsyncThrowingStream<GenerateChunk, Error> {
         AsyncThrowingStream { continuation in
-            continuation.yield(GenerateChunk(text: "hi"))
-            continuation.finish()
+            Task {
+                do {
+                    try await self.check(request.model)
+                    try await Task.sleep(for: .milliseconds(100))
+                    try await self.check(request.model)
+                    continuation.yield(GenerateChunk(text: request.model))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
         }
+    }
+
+    private func check(_ model: String) throws {
+        guard loadedModel?.id == model else { throw EngineError.modelNotLoaded }
     }
 }
 
@@ -144,9 +158,9 @@ struct MCPBridgeTests {
     }
 
     /// Clients send tool calls in parallel. They share one load, and a call
-    /// for another model waits its turn instead of ending the one under way.
-    @Test(arguments: [["a", "a", "a"], ["a", "b"]])
-    func parallelChatsDoNotOvertakeEachOthersLoad(_ ids: [String]) async throws {
+    /// for another model waits until the replies on this one are over.
+    @Test(arguments: [["a", "a", "a"], ["a", "b"], ["a", "a", "b"]])
+    func parallelChatsDoNotTakeEachOthersModel(_ ids: [String]) async throws {
         let library = StubLibrary(models: Set(ids).map {
             LocalModel(
                 id: $0, displayName: $0, directory: URL(fileURLWithPath: "/tmp/\($0)"),
@@ -166,8 +180,10 @@ struct MCPBridgeTests {
             }
             return try await group.reduce(into: []) { $0.append($1) }
         }
-        #expect(replies == ids.map { _ in "hi" })
-        #expect(await engine.loads.sorted() == Set(ids).sorted())
+        #expect(replies.sorted() == ids)
+        // Which call comes first is open, so "a" may be loaded twice around "b".
+        let loads = await engine.loads
+        #expect(zip(loads, loads.dropFirst()).allSatisfy { $0 != $1 })
     }
 
     @Test
