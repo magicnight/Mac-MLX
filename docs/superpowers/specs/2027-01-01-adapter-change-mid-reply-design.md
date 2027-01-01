@@ -1,6 +1,6 @@
 # Changing a LoRA adapter while a reply is running — design
 
-Status: draft, waiting for approval. Scope: `MLXSwiftEngine`, its batched path, and the app's setup after a model load. Everything under "Why" comes from reading the code; I have not reproduced it yet. The implementation starts with tests that do.
+Status: approved on 2027-01-01 and implemented. Scope: `MLXSwiftEngine`, its batched path, and the app's setup after a model load. "Why" was written from reading the code. Tests then reproduced the changed replies (single and batched), the mixed prompt-cache entry and the batching with an adapter on; a crash was not seen.
 
 ## Why
 
@@ -43,7 +43,7 @@ Related problems in the same code:
 
 2. **What a reply holds.** From before its adapter is settled until `runGeneration` returns, on every path: text, vision, speculative. The container and the adapter's name are read once, under the gate, and the prompt-cache decision uses that name. After a wait the engine checks again that a model is loaded.
 
-3. **Reloads go through the gate too**, when a request needs an adapter taken off or replaced. Two copies are then no longer in memory at once for this reason.
+3. **Reloads go through the gate too**, when a request needs an adapter taken off or replaced. Two copies are then no longer in memory at once for this reason. The model stays `loadedModel` during such a reload, so a request that arrives meanwhile queues instead of failing with "no model loaded", and the server does not load the model a second time.
 
 4. **Batched replies.** A request is batched only if no adapter is on and nobody is queued; otherwise it takes the single path, which goes through the gate. The batch loop counts as one running reply until it ends.
 
@@ -68,13 +68,13 @@ Unloading a model, and the server's own model swap, do not wait for the gate. A 
 
 ## Tests
 
-Each of the first five has to fail on today's code. They wait on events, not on timers.
+The first four fail on the code before this change. They run on a tiny random checkpoint through the engine's real load.
 
 1. Apply an adapter while a reply runs on the tiny test model: the reply matches one that ran alone.
 2. The same, then a base-model request: it gets no prompt-cache entry with mixed weights.
 3. A request that names an adapter while a batch runs: the batched replies match ones that ran alone.
 4. A batch-eligible request while an adapter is on is not batched.
-5. In the app, switching to a busy model returns without touching its adapter, and the next message applies it.
+5. What the app does after switching to a busy model: the apply returns without touching the adapter, and the next message puts it on. Tested on the engine, where the rule lives.
 6. The gate by itself: same adapter side by side, order of the queue, cancelling while queued, a failed change lets the next one in, an unload while queued.
 
 Then the full local CI, and a run with a real model and a real adapter if you have one I can use. Without one, that part stays unverified.

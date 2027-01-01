@@ -197,7 +197,7 @@ public actor MLXSwiftEngine: InferenceEngine {
 
     /// Runs holding this engine's containers: `runGeneration` (which waits
     /// for mlx-swift-lm's worker task before it counts itself over), the
-    /// batch drive loop, `promptOpensThinkBlock` and `applyAdapter`, each
+    /// batch drive loop, `promptOpensThinkBlock` and `putOn`, each
     /// bracketed by `beginGenerationRun()` and `endGenerationRun()`. An
     /// unload that lands while one runs cannot free the weights, since the
     /// run holds the container; it leaves `drainWhenIdle` set instead, and
@@ -302,13 +302,11 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// keep/swap/unload by comparing ids without touching the container.
     private var loadedDraftModelID: String?
 
-    /// Identity of the LoRA adapter currently layered on the resident model
-    /// (Track E per-request adapter hot-swap), or nil when the base model is
-    /// resident with no adapter. `reconcileAdapter` compares this to a request's
-    /// `adapters` to decide keep / apply / reload. Reset to nil by every
-    /// `load(_:)` / `unload()`, since a fresh model container carries no adapter,
-    /// and by an `applyAdapter` that fails after taking the previous one off.
-    private var loadedAdapterID: String?
+    /// Which LoRA adapter is on the resident model, and who may change it: a
+    /// reply keeps the one it began with, and a request that needs another
+    /// waits (Track E per-request adapter hot-swap). Every `unload()` and
+    /// `load(_:)` starts it afresh, since a fresh model carries no adapter.
+    nonisolated let adapterGate = AdapterGate()
 
     /// Fast-fail re-entrancy guard for the speculative decoding path (D1)
     /// ONLY — the non-speculative path is unaffected. Swift actors are
@@ -568,7 +566,28 @@ public actor MLXSwiftEngine: InferenceEngine {
         // known to be up: a model having been resident here, or any model
         // having loaded in this process (`EngineMemory.hasLoadedAModel`).
         let wasResident = holdsAModel
-        try await unload()
+        // No adapter, and nobody left to wait for.
+        adapterGate.modelReplaced()
+        releaseResident()
+        try await loadReleased(model, wasResident: wasResident)
+    }
+
+    /// Load `model` again without its adapter, for a request that holds the
+    /// adapter gate. Unlike `load(_:)` this keeps the gate's queue waiting,
+    /// and `loadedModel` in place: the model is not being unloaded, and the
+    /// server would load it once more if it looked gone.
+    private func reloadWithoutAdapter(_ model: LocalModel) async throws {
+        try await checkCanLoad(model)
+        let wasResident = holdsAModel
+        releaseResident()
+        adapterGate.note(adapter: nil)
+        loadedModel = model
+        try await loadReleased(model, wasResident: wasResident)
+    }
+
+    /// The part `load(_:)` and `reloadWithoutAdapter(_:)` share, once the
+    /// resident model is released.
+    private func loadReleased(_ model: LocalModel, wasResident: Bool) async throws {
         status = .loading(model: model.id)
 
         // Teach the stock factory about macMLX-owned architectures before
@@ -700,12 +719,10 @@ public actor MLXSwiftEngine: InferenceEngine {
             // draft left resident across a target swap only wastes memory
             // (the tokenizer-compatibility check in
             // `runSpeculativeLLMGeneration` already fails safely on a
-            // mismatched pairing either way). The `unload()` above dropped
+            // mismatched pairing either way). `releaseResident()` dropped
             // the draft; a generation that ran meanwhile may have installed
             // one, which goes the same way.
             releaseDraft()
-            // A freshly-loaded model carries no LoRA adapter (Track E).
-            loadedAdapterID = nil
             status = .ready(model: model.id)
         } catch let engineError as EngineError {
             // Already shaped — preserve the typed error.
@@ -765,6 +782,14 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// check in `runSpeculativeLLMGeneration` already fails safely on a
     /// mismatched pairing, but there's no reason to keep it around).
     public func unload() async throws {
+        // Replies still running keep their own copy of the model, and
+        // requests waiting for another adapter find it gone.
+        adapterGate.modelReplaced()
+        releaseResident()
+    }
+
+    /// Drop the resident model and what belongs to it.
+    private func releaseResident() {
         // A resident model is what proves Metal is up. Decided before the state
         // is reset, because the drain below must not run for an engine that
         // never held one: a load that failed before reaching MLX, or the SPM
@@ -778,8 +803,6 @@ public actor MLXSwiftEngine: InferenceEngine {
         loadedModelFingerprint = nil
         draftContainer = nil
         loadedDraftModelID = nil
-        // No model resident ⇒ no adapter (Track E).
-        loadedAdapterID = nil
         // A2d-2: no model resident ⇒ nothing is batchable. Any in-flight cohort's
         // drive loop captured its container locally and finishes on its own; new
         // submits decline (coverage now false). The server drains the cohort
@@ -964,13 +987,33 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// the one it carries, if any. If the new one does not fit the model, the
     /// base model is left without an adapter.
     ///
+    /// A head start for the app after a load, so it never waits: if the
+    /// adapter is on already, or a reply is running or waiting, it does
+    /// nothing. Each request names its adapter and has it put on in turn.
+    public func applyAdapter(_ adapter: LocalAdapter) async throws {
+        guard loadedSupport.container != nil else { throw EngineError.modelNotLoaded }
+        guard let hold = adapterGate.beginChange(to: adapter.name) else {
+            await LogManager.shared.debug(
+                "LoRA adapter \(adapter.name) not applied now: it is on already, or the model is in use",
+                category: .inference)
+            return
+        }
+        defer { adapterGate.leave(hold) }
+        try await putOn(adapter, hold: hold)
+    }
+
+    /// Put `adapter` on the resident model for `hold`, which has the model to
+    /// itself.
+    ///
     /// PEFT-format adapters are auto-converted to mlx-native format
     /// via `LoRAAdapterConverter`, with the conversion output cached
     /// at `~/.mac-mlx/adapters/.cache/<adapter-name>/` so repeat
     /// loads reuse the converted bytes. mlx-native adapters skip the
     /// converter and load directly.
-    public func applyAdapter(_ adapter: LocalAdapter) async throws {
-        guard let container = loadedSupport.container else {
+    private func putOn(_ adapter: LocalAdapter, hold: AdapterGate.Hold) async throws {
+        // Unloaded or replaced since the change began: then what is resident
+        // is not this caller's to change.
+        guard adapterGate.isCurrent(hold), let container = loadedSupport.container else {
             throw EngineError.modelNotLoaded
         }
         // Borrows the container across awaits (a large LoRA takes a while):
@@ -989,9 +1032,7 @@ public actor MLXSwiftEngine: InferenceEngine {
             mlxDirectory = try await convertedDirectory(for: adapter)
         }
 
-        // Both steps run inside the ModelContainer, which keeps them apart from
-        // another apply and from a generation's setup, though not from its
-        // decoding. The files are read first: an adapter that cannot be read
+        // The gate keeps both steps apart from every reply. The files are read first: an adapter that cannot be read
         // leaves the model as it was.
         let lora: LoRAContainer
         do {
@@ -1015,14 +1056,16 @@ public actor MLXSwiftEngine: InferenceEngine {
                 }
             }
         } catch {
-            loadedAdapterID = nil
+            if adapterGate.isCurrent(hold) { adapterGate.note(adapter: nil) }
             throw EngineError.adapterApplyFailed(reason: error.localizedDescription)
         }
 
-        // Track E: record the resident adapter's identity, which
-        // `reconcileAdapter` compares with each request's `adapters` and which
-        // keeps adapted turns out of the prompt cache.
-        loadedAdapterID = adapter.name
+        // Track E: record the resident adapter's identity, which each request's
+        // `adapters` is compared with and which keeps adapted turns out of the
+        // prompt cache. Not if the model was unloaded or replaced meanwhile:
+        // the adapter then went on a copy that is no longer resident.
+        guard adapterGate.isCurrent(hold) else { return }
+        adapterGate.note(adapter: adapter.name)
 
         await LogManager.shared.info(
             "LoRA adapter applied: \(adapter.name) (format=\(adapter.format.rawValue))",
@@ -1203,32 +1246,55 @@ public actor MLXSwiftEngine: InferenceEngine {
         return leaves
     }
 
-    /// Reconcile the resident LoRA adapter with a request's `adapters` BEFORE
-    /// generation. A no-op when they already match (the common case: no adapter,
-    /// or the same adapter as the previous request). A change reloads the base
-    /// model (to shed any resident adapter) and applies the new one.
+    /// Bring the resident LoRA adapter in line with a request's `adapters`
+    /// before it generates, and hold it there: the adapter stays on until the
+    /// returned hold is given back. Returns at once when it already matches
+    /// (the common case: no adapter, or the same one as the previous request)
+    /// and nobody is queued; otherwise it waits for its turn. A change reloads
+    /// the base model (to shed any resident adapter) and applies the new one.
     ///
-    /// - Important: This can reload the model container, so callers MUST invoke it
-    ///   before capturing `loadedSupport` / the container for generation.
+    /// Nothing may be awaited between this returning and reading the
+    /// container: an unload does not wait for the hold.
     /// - Throws: `EngineError.adapterApplyFailed` if the named adapter can't be
-    ///   resolved or applied, or a load error if the base-model reload fails.
-    private func reconcileAdapter(requested: String?, baseModel: LocalModel) async throws {
-        switch AdapterAction.decide(current: loadedAdapterID, requested: requested) {
+    ///   resolved or applied, a load error if the base-model reload fails,
+    ///   `modelNotLoaded` if `model` was unloaded meanwhile, or
+    ///   `CancellationError`.
+    private func holdAdapter(_ requested: String?, on model: LocalModel) async throws -> AdapterGate.Hold {
+        while true {
+            let hold = try await adapterGate.enter(adapter: requested)
+            guard loadedModel?.id == model.id, loadedSupport.container != nil else {
+                adapterGate.leave(hold)
+                throw EngineError.modelNotLoaded
+            }
+            if hold.mustChange {
+                do {
+                    try await changeAdapter(to: requested, baseModel: model, hold: hold)
+                } catch {
+                    adapterGate.leave(hold)
+                    throw error
+                }
+                if adapterGate.finishChange(hold) { return hold }
+            } else if adapterGate.isCurrent(hold) {
+                return hold
+            }
+            // The model was unloaded and loaded again meanwhile: start over.
+        }
+    }
+
+    /// Make the change `hold` was given for.
+    private func changeAdapter(
+        to requested: String?, baseModel: LocalModel, hold: AdapterGate.Hold
+    ) async throws {
+        switch AdapterAction.decide(current: adapterGate.adapter, requested: requested) {
         case .keep:
             return
         case .applyOnly(let id):
-            let adapter = try await resolveAdapter(named: id)
-            // `applyAdapter` itself now writes `loadedAdapterID = adapter.name`
-            // (== `id`, by `resolveAdapter`'s name lookup) — no separate write needed.
-            try await applyAdapter(adapter)
+            try await putOn(resolveAdapter(named: id), hold: hold)
         case .reloadOnly:
-            // `load(_:)` resets `loadedAdapterID` to nil.
-            try await load(baseModel)
+            try await reloadWithoutAdapter(baseModel)
         case .reloadThenApply(let id):
-            try await load(baseModel)
-            let adapter = try await resolveAdapter(named: id)
-            // Same as `.applyOnly` above: `applyAdapter` owns the write.
-            try await applyAdapter(adapter)
+            try await reloadWithoutAdapter(baseModel)
+            try await putOn(resolveAdapter(named: id), hold: hold)
         }
     }
 
@@ -1246,7 +1312,7 @@ public actor MLXSwiftEngine: InferenceEngine {
                 reason: "Invalid adapter id '\(name)' — expected a bare name "
                     + "([A-Za-z0-9._-], no leading dot) under the adapters directory.")
         }
-        let root = DataRoot.macMLX("adapters")
+        let root = adaptersDirectory
         let scanned = (try? await AdapterStore().scan(root)) ?? []
         guard let adapter = scanned.first(where: { $0.name == name }) else {
             throw EngineError.adapterApplyFailed(
@@ -1255,10 +1321,16 @@ public actor MLXSwiftEngine: InferenceEngine {
         return adapter
     }
 
+    /// Where a request's `adapters` name is looked up.
+    private var adaptersDirectory = DataRoot.macMLX("adapters")
+
+    /// Test seam: look adapters up in `directory` instead of the user's.
+    func setAdaptersDirectory(_ directory: URL) { adaptersDirectory = directory }
+
     /// Test seam: the adapter identity currently applied to the resident model,
     /// or nil for the base model. Internal so `@testable import` tests can observe
     /// reconcile decisions without a real model load (mirrors `hasDraftContainer`).
-    var currentAdapterID: String? { loadedAdapterID }
+    var currentAdapterID: String? { adapterGate.adapter }
 
     /// Stream tokens for a generation request.
     ///
@@ -1312,6 +1384,7 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// `MessageSegmenter.promptOpensThink`. Returns false if no model is
     /// loaded or the template can't be applied.
     public func promptOpensThinkBlock(_ request: GenerateRequest) async -> Bool {
+        await waitForReload()
         let support = loadedSupport
         guard let container = support.container else { return false }
         // Borrows the container across an await: counted like a generation,
@@ -1334,6 +1407,12 @@ public actor MLXSwiftEngine: InferenceEngine {
         }
     }
 
+    /// While the model is reloaded to take an adapter off it is still
+    /// `loadedModel`, but there is no template to render with yet.
+    private func waitForReload() async {
+        if loadedModel != nil, loadedSupport.container == nil { await adapterGate.waitForChange() }
+    }
+
     /// How many trailing prompt tokens `promptOpensThinkBlock` decodes. The
     /// `<think>` a model continues is opened by the generation prompt, its
     /// last few tokens (Qwen3's `<|im_start|>assistant\n<think>\n`; with
@@ -1350,6 +1429,7 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// generation of the request reports. Throws `modelNotLoaded` with no
     /// model, and whatever applying the template throws.
     public func countPromptTokens(_ request: GenerateRequest) async throws -> Int {
+        await waitForReload()
         let support = loadedSupport
         guard let container = support.container else { throw EngineError.modelNotLoaded }
         // Borrows the container across an await: counted like a generation,
@@ -1861,17 +1941,21 @@ public actor MLXSwiftEngine: InferenceEngine {
             return
         }
         // Track E: bring the resident LoRA adapter in line with this request
-        // BEFORE capturing the container — `reconcileAdapter` may reload the base
+        // BEFORE capturing the container — `holdAdapter` may reload the base
         // model (how it sheds or swaps an adapter), so
         // a stale `support`/`container` captured earlier would point at the old
-        // container. A no-op in the common case (no adapter, or unchanged).
+        // container. It stays as it is until this returns, on every path: each
+        // waits for the worker that decodes, except the speculative one (see
+        // `generationsInFlight`).
+        let hold: AdapterGate.Hold
         do {
-            try await reconcileAdapter(
-                requested: request.adapters, baseModel: loadedModelSnapshot)
+            hold = try await holdAdapter(request.adapters, on: loadedModelSnapshot)
         } catch {
             continuation.finish(throwing: error)
             return
         }
+        defer { adapterGate.leave(hold) }
+        let adapterID = adapterGate.adapter
 
         let support = loadedSupport
         guard let container = support.container else {
@@ -1986,6 +2070,7 @@ public actor MLXSwiftEngine: InferenceEngine {
                 responseFormat: request.responseFormat,
                 fullPath: fullPath,
                 carriesMedia: carriesMedia,
+                adapterID: adapterID,
                 into: continuation
             )
         }
@@ -2142,6 +2227,7 @@ public actor MLXSwiftEngine: InferenceEngine {
         responseFormat: ResponseFormat?,
         fullPath: FullPathVLM? = nil,
         carriesMedia: Bool = false,
+        adapterID: String?,
         into continuation: AsyncThrowingStream<GenerateChunk, Error>.Continuation
     ) async throws {
         lastPromptCacheRecord = nil
@@ -2178,9 +2264,9 @@ public actor MLXSwiftEngine: InferenceEngine {
         // Bypass the prompt cache when a LoRA adapter
         // is resident: `promptCacheStore` is keyed by the BASE `modelID` only, so a
         // base-model cache entry would otherwise be wrongly reused for the adapted
-        // model (different weights, same id) — and vice versa. `reconcileAdapter`
-        // above has already settled `loadedAdapterID` for this request.
-        let bypassesForWeights = Self.shouldBypassPromptCache(adapterID: loadedAdapterID)
+        // model (different weights, same id) — and vice versa. `adapterID` is the
+        // one this request holds to its end.
+        let bypassesForWeights = Self.shouldBypassPromptCache(adapterID: adapterID)
         let bypassPromptCache = carriesMedia || bypassesForWeights
 
         // Track C: a structured-output request must NOT speculate. A draft

@@ -34,7 +34,9 @@ public protocol InferenceEngine: Actor {
     /// engines) compile unchanged. The MLX engine routes through
     /// `LoRAContainer.from(directory:)` + `LanguageModel.load(adapter:)`,
     /// auto-converting PEFT-format adapters via
-    /// `LoRAAdapterConverter` when needed.
+    /// `LoRAAdapterConverter` when needed. It does nothing while the model is
+    /// in use: each request names its adapter (`GenerateRequest.adapters`) and
+    /// waits for it if need be.
     func applyAdapter(_ adapter: LocalAdapter) async throws
 
     /// Release the loaded model (and any caches) from memory.

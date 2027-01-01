@@ -37,7 +37,7 @@ struct TrackEAdapterLogicTests {
                 == .reloadThenApply(id: "b"))
     }
 
-    // MARK: Identity sync (applyAdapter now records loadedAdapterID)
+    // MARK: Identity sync (applyAdapter records the adapter)
 
     /// Regression for the LoRA identity desync: a directly-applied adapter (GUI
     /// auto-pin / EngineCoordinator) now records its identity, so a subsequent
@@ -48,7 +48,7 @@ struct TrackEAdapterLogicTests {
     /// == .applyOnly` stacked.
     @Test("a recorded resident identity sheds to base and never stacks a switch")
     func recordedIdentityRoutesCorrectly() {
-        let resident = "pinned-lora"  // what applyAdapter now writes to loadedAdapterID
+        let resident = "pinned-lora"  // what applyAdapter records
         #expect(
             MLXSwiftEngine.AdapterAction.decide(current: resident, requested: nil) == .reloadOnly)
         #expect(
@@ -65,7 +65,7 @@ struct TrackEAdapterLogicTests {
     // the engine: `AppState.onModelLoaded` pins an adapter by calling
     // `engine.applyAdapter` directly (once, on model load), while every chat
     // turn used to build its request with NO `adapters` field. That silently
-    // defaulted `request.adapters` to nil, so `reconcileAdapter`'s very first
+    // defaulted `request.adapters` to nil, so `holdAdapter`'s very first
     // call saw `decide(pinned, nil) == .reloadOnly` — a multi-second base
     // reload that silently SHED the pin while the GUI kept showing it as
     // active. The fix threads `adapters: params.adapterName` (the same
@@ -76,7 +76,7 @@ struct TrackEAdapterLogicTests {
     // unit-test bundle, so this test drives the exact two REAL production
     // functions the fix touches — `GenerateRequest`'s `adapters` normalization
     // (the same initializer ChatViewModel calls) and `AdapterAction.decide`
-    // (what `reconcileAdapter` switches on) — composed the way the GUI now
+    // (what `changeAdapter` switches on) — composed the way the GUI now
     // composes them. The GUI call site itself is compile-verified (`xcodebuild
     // -scheme macMLX … build`), not exercised at runtime here.
 

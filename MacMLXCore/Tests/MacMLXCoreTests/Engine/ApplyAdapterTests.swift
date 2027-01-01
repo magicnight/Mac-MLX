@@ -36,17 +36,16 @@ struct ApplyAdapterTests {
         #expect(await bench.engine.currentAdapterID == "narrow")
     }
 
-    /// Switching back to a model applies its pinned adapter again. A layer in
-    /// training mode would drop inputs at random while generating.
+    /// A layer in training mode would drop inputs at random while generating.
     @Test
-    func applyingAgainKeepsTheModelInEvaluationMode() async throws {
+    func replacingAnAdapterKeepsTheModelInEvaluationMode() async throws {
         let bench = try await Bench()
         defer { bench.removeFiles() }
 
-        let adapter = try bench.adapter("wide", layers: [0, 1], keys: ["first"], value: 1, dropout: 0.5)
-        try await bench.engine.applyAdapter(adapter)
-        #expect(await bench.modulesInTraining().isEmpty)
-        try await bench.engine.applyAdapter(adapter)
+        for name in ["one", "two"] {
+            let adapter = try bench.adapter(name, layers: [0, 1], keys: ["first"], value: 1, dropout: 0.5)
+            try await bench.engine.applyAdapter(adapter)
+        }
         #expect(await bench.modulesInTraining().isEmpty)
 
         let misfit = try bench.adapter("misfit", layers: [1], keys: ["third"], value: 2)

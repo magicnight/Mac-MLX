@@ -128,11 +128,14 @@ extension MLXSwiftEngine: BatchGenerationServing {
         // batchability runs synchronously, from the cached load-time verdict, before
         // any stream is handed back. A VLM/off-allowlist/non-dense resident model, a
         // request naming a DIFFERENT model (routes to the legacy swap path), or a
-        // speculative request all decline here with zero work performed.
+        // speculative request all decline here with zero work performed. So does
+        // one that arrives while a LoRA adapter is on: the single-stream path
+        // takes it off first. Checked for good below, before the row is claimed.
         guard batchServingCoverage,
             let admissionProcessor = batchAdmissionProcessor,
             let loaded = loadedModel,
             request.draftModelID == nil,
+            request.adapters == nil, adapterGate.adapter == nil,
             request.model == loaded.id || request.model == loaded.displayName
         else { return nil }
 
@@ -167,6 +170,11 @@ extension MLXSwiftEngine: BatchGenerationServing {
             stopStrings: [])
 
         let id = await batchCoordinator.nextRequestID()
+        // The cohort counts as one reply on the base model, held from before
+        // its first row is claimed until the drive loop ends. Nil: an adapter
+        // came on, or a request waits to put one on, and a cohort that kept
+        // taking rows would hold it up.
+        guard let hold = adapterGate.join(adapter: nil) else { return nil }
         let (stream, continuation) = AsyncThrowingStream<GenerateChunk, Error>.makeStream()
         // Clause 2 (a dropped stream evicts its row): a cancelled/abandoned iterator
         // — the COMMON case, fired by `ChunkIteratorBox.deinit` when a body never
@@ -198,6 +206,7 @@ extension MLXSwiftEngine: BatchGenerationServing {
         case .rejected, .solo:
             // Not batched: finish the never-returned stream so it is not left
             // dangling, and route the request to the legacy single-stream path.
+            adapterGate.leave(hold)
             continuation.finish()
             return nil
         case .admitted(let startDrive):
@@ -205,7 +214,11 @@ extension MLXSwiftEngine: BatchGenerationServing {
             // the claim safe: `driving` is already set, so a concurrent `beginDrain`
             // will wait for THIS loop.
             if startDrive {
-                startBatchDriveLoop()
+                startBatchDriveLoop(holding: hold)
+            } else {
+                // The running loop has a hold of its own and keeps it until
+                // the coordinator has no row left.
+                adapterGate.leave(hold)
             }
             return stream
         }
@@ -223,13 +236,15 @@ extension MLXSwiftEngine: BatchGenerationServing {
 
     /// Launch the single background drive loop. Called synchronously by the row that
     /// claimed `driving` via ``BatchServingCoordinator/claimSoloOrEnqueue(_:)`` (which
-    /// enqueues + claims in one actor step).
-    func startBatchDriveLoop() {
+    /// enqueues + claims in one actor step). `hold` keeps adapters off the model
+    /// until the loop ends.
+    func startBatchDriveLoop(holding hold: AdapterGate.Hold) {
         Task {
             // Counted like a single-stream generation: the drive loop holds
             // the container until it returns (#136).
             self.beginGenerationRun()
-            await self.runBatchDriveLoop()
+            await self.runBatchDriveLoop(holding: hold)
+            self.adapterGate.leave(hold)
             self.endGenerationRun()
         }
     }
@@ -241,8 +256,8 @@ extension MLXSwiftEngine: BatchGenerationServing {
     /// re-acquires it, so single-stream `container.prepare` never waits behind the
     /// cohort's whole lifetime. Also loops across COHORTS while a race leaves work
     /// queued (`finishDrive` re-drive).
-    private func runBatchDriveLoop() async {
-        guard let container = batchServingContainer else {
+    private func runBatchDriveLoop(holding hold: AdapterGate.Hold) async {
+        guard let container = batchServingContainer, adapterGate.isCurrent(hold) else {
             // H3: the resident model went away between admission and drive-loop start
             // (an unload or failed swap raced admission). Admission was a binding
             // promise — there is no legacy fall-back left for an already-enqueued row
