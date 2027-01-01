@@ -209,6 +209,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   it got the adapter's output. After editing an adapter's files, unload the
   model and load it again: switching to it no longer reads them anew. "Clear
   All KV Caches" in Settings removes mixed entries an older version stored.
+- **A model that finishes loading late no longer replaces a newer one.** When
+  a model was unloaded or another one loaded in the meantime, the late one
+  took its place anyway. `macmlx mcp serve` now also loads a model once when
+  several `chat` calls ask for it at the same time.
 - **A request that the model's chat template refuses says why.** The
   template's own message, such as the list of values it accepts, was replaced
   with "The operation couldn't be completed", and the failure was reported as

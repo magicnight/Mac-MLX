@@ -51,6 +51,36 @@ actor StubEngine: InferenceEngine {
     }
 }
 
+/// An engine whose load takes a while and gives up when another load starts
+/// meanwhile, as `MLXSwiftEngine`'s does.
+actor SlowLoadingEngine: InferenceEngine {
+    nonisolated let engineID: EngineID = .mlxSwift
+    nonisolated let version = "stub-1.0"
+    var status: EngineStatus = .idle
+    var loadedModel: LocalModel?
+    private(set) var loads: [String] = []
+
+    func load(_ model: LocalModel) async throws {
+        loads.append(model.id)
+        let mine = loads.count
+        loadedModel = nil
+        try await Task.sleep(for: .milliseconds(200))
+        guard loads.count == mine else { throw EngineError.modelLoadFailed(reason: "overtaken") }
+        loadedModel = model
+    }
+
+    func unload() async throws { loadedModel = nil }
+
+    func healthCheck() async -> Bool { true }
+
+    nonisolated func generate(_ request: GenerateRequest) -> AsyncThrowingStream<GenerateChunk, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(GenerateChunk(text: "hi"))
+            continuation.finish()
+        }
+    }
+}
+
 /// Convenience for tests that don't exercise `chat` — a factory that
 /// would explode if accidentally invoked.
 @Sendable
@@ -111,6 +141,33 @@ struct MCPBridgeTests {
         let data = try JSONEncoder().encode(entry)
         let decoded = try JSONDecoder().decode(MCPModelEntry.self, from: data)
         #expect(decoded == entry)
+    }
+
+    /// Clients send tool calls in parallel. They share one load, and a call
+    /// for another model waits its turn instead of ending the one under way.
+    @Test(arguments: [["a", "a", "a"], ["a", "b"]])
+    func parallelChatsDoNotOvertakeEachOthersLoad(_ ids: [String]) async throws {
+        let library = StubLibrary(models: Set(ids).map {
+            LocalModel(
+                id: $0, displayName: $0, directory: URL(fileURLWithPath: "/tmp/\($0)"),
+                sizeBytes: 1, format: .mlx, quantization: nil, parameterCount: nil, architecture: nil)
+        })
+        let engine = SlowLoadingEngine()
+        let store = ModelParametersStore(
+            directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let bridge = MCPBridge(library: library, paramStore: store, engineFactory: { engine })
+        let replies = try await withThrowingTaskGroup(of: String.self) { group in
+            for id in ids {
+                group.addTask {
+                    try await bridge.chat(
+                        model: id, messages: [MCPChatMessage(role: "user", content: "hello")],
+                        temperature: nil, maxTokens: nil, system: nil)
+                }
+            }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(replies == ids.map { _ in "hi" })
+        #expect(await engine.loads.sorted() == Set(ids).sorted())
     }
 
     @Test

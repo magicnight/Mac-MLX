@@ -87,6 +87,9 @@ public actor MCPBridge {
     /// share one store.
     private let paramStore: ModelParametersStore
     private var engine: (any InferenceEngine)?
+    /// The load under way, if any. Clients send tool calls in parallel, and a
+    /// second load on the engine would end the first with an error.
+    private var loading: Task<Void, Error>?
 
     public init(
         library: ModelSource,
@@ -180,7 +183,9 @@ public actor MCPBridge {
     /// First `chat` call constructs the engine via `engineFactory`
     /// (which honours `Settings.preferredEngine`); subsequent calls
     /// reuse the same engine instance and only re-`load` when the
-    /// requested model differs from the currently-loaded one.
+    /// requested model differs from the currently-loaded one. Loads take
+    /// turns: a call that finds its model loaded by the one before it has
+    /// nothing left to do.
     private func engine(for modelID: String) async throws -> any InferenceEngine {
         let models = try await library.scan()
         guard let local = models.first(where: { $0.id == modelID || $0.displayName == modelID }) else {
@@ -190,10 +195,17 @@ public actor MCPBridge {
         let engine = try (self.engine ?? engineFactory())
         self.engine = engine
 
-        let current = await engine.loadedModel
-        if current?.id != local.id {
-            try await engine.load(local)
+        while let loading { _ = await loading.result }
+        // Nothing suspends between the loop and here, so this is the only one.
+        let load = Task {
+            // Cleared in here, before anyone waiting for it goes on.
+            defer { self.loading = nil }
+            if await engine.loadedModel?.id != local.id {
+                try await engine.load(local)
+            }
         }
+        loading = load
+        try await load.value
         return engine
     }
 }
