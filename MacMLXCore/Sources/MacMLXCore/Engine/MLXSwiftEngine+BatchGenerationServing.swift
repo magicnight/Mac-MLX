@@ -101,6 +101,8 @@ extension MLXSwiftEngine: BatchGenerationServing {
             return
         }
 
+        // Unloaded or replaced while this waited: not the resident model's.
+        guard isResident(container) else { return }
         batchServingCoverage = true
         batchServingEOSTokenIds = probe.eosTokenIds
         batchServingUnknownTokenId = probe.unknownTokenId

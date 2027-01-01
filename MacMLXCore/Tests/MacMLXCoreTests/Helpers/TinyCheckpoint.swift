@@ -20,7 +20,7 @@ struct TinyCheckpoint {
     let model: LocalModel
     var adaptersDirectory: URL { root.appending(path: "adapters", directoryHint: .isDirectory) }
 
-    init() throws {
+    init(id: String = "tiny") throws {
         root = FileManager.default.temporaryDirectory
             .appending(path: "tiny-checkpoint-\(UUID().uuidString)", directoryHint: .isDirectory)
         let directory = root.appending(path: "tiny", directoryHint: .isDirectory)
@@ -48,7 +48,7 @@ struct TinyCheckpoint {
         }
         try MLX.save(arrays: weights, url: directory.appending(path: "model.safetensors"))
         model = LocalModel(
-            id: "tiny", displayName: "tiny", directory: directory, sizeBytes: 0, format: .mlx,
+            id: id, displayName: id, directory: directory, sizeBytes: 0, format: .mlx,
             quantization: nil, parameterCount: nil, architecture: nil)
     }
 

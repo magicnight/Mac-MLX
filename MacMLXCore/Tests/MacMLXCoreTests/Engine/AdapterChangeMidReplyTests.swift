@@ -12,9 +12,12 @@ import Testing
 ///
 /// The second request starts once the first reply's first text has arrived.
 /// The replies are long enough that the first one is then still being decoded;
-/// were it ever over already, a test would pass without having shown anything.
+/// were it ever over already, such a test would pass without having shown
+/// anything. The tests under "Waiting" do not depend on that: a hold on the
+/// gate stands in for the running reply.
 @Suite(
-    "LoRA adapter change during a reply", .timeLimit(.minutes(2)),
+    "LoRA adapter change during a reply", // Counts the turns other suites take on the actor, too.
+    .timeLimit(.minutes(10)),
     .enabled(if: mlxMetallibIsAvailable, "needs the MLX Metal library"))
 @MLXTestActor
 struct AdapterChangeMidReplyTests {
@@ -85,8 +88,18 @@ struct AdapterChangeMidReplyTests {
         let red = try checkpoint.addAdapter("red", seed: 1)
         let reply = try await whileReplying(engine.generate(request())) { try await engine.applyAdapter(red) }.reply
         #expect(try await reply.text == alone(request()))
-        // Busy, so it did nothing; the next message names it and gets it.
+    }
+
+    /// Busy, so the apply does nothing; the next message names the adapter and
+    /// gets it.
+    @Test
+    func anApplyToABusyModelIsLeftToTheNextMessage() async throws {
+        defer { checkpoint.removeFiles() }
+        let engine = try await checkpoint.loadedEngine()
+        let running = try #require(engine.adapterGate.join(adapter: nil))
+        try await engine.applyAdapter(checkpoint.addAdapter("red", seed: 1))
         #expect(await engine.currentAdapterID == nil)
+        engine.adapterGate.leave(running)
         #expect(try await read(engine.generate(request(adapter: "red"))).text == alone(request(adapter: "red")))
         #expect(await engine.currentAdapterID == "red")
     }
@@ -225,6 +238,54 @@ struct AdapterChangeMidReplyTests {
         while await engine.currentAdapterID != nil { await Task.yield() }
         #expect(await engine.loadedModel?.id == "tiny")
         #expect(try await engine.countPromptTokens(plain) == tokens)
+        _ = try await reply.value
+    }
+
+    /// Start a request that takes "red" off, and return once the reload that
+    /// needs is under way.
+    private func reloading(_ engine: MLXSwiftEngine) async throws -> Task<String, Error> {
+        _ = try await read(engine.generate(request(adapter: "red", tokens: 5)))
+        let plain = request(tokens: 5)
+        let reply = Task { try await read(engine.generate(plain)).text }
+        while await engine.currentAdapterID != nil { await Task.yield() }
+        return reply
+    }
+
+    /// The reload finishes after the unload, and must not bring the model back.
+    @Test
+    func anUnloadDuringAReloadStands() async throws {
+        defer { checkpoint.removeFiles() }
+        let engine = try await checkpoint.loadedEngine()
+        let reply = try await reloading(engine)
+        try await engine.unload()
+        _ = await reply.result
+        #expect(await engine.loadedModel == nil)
+        #expect(await engine.status == .idle)
+    }
+
+    /// Nor may it take the place of a model loaded meanwhile.
+    @Test
+    func aModelLoadedDuringAReloadStays() async throws {
+        defer { checkpoint.removeFiles() }
+        let other = try TinyCheckpoint(id: "other")
+        defer { other.removeFiles() }
+        let engine = try await checkpoint.loadedEngine()
+        let reply = try await reloading(engine)
+        try await engine.load(other.model)
+        // The request can be at the gate for a moment, finding its model gone.
+        let red = try other.addAdapter("red", seed: 1)
+        while await engine.currentAdapterID != "red" { try await engine.applyAdapter(red) }
+        _ = await reply.result
+        #expect(await engine.loadedModel?.id == "other")
+        #expect(await engine.currentAdapterID == "red")
+    }
+
+    @Test
+    func anApplyDuringAReloadDoesNothing() async throws {
+        defer { checkpoint.removeFiles() }
+        let engine = try await checkpoint.loadedEngine()
+        let reply = try await reloading(engine)
+        try await engine.applyAdapter(checkpoint.addAdapter("blue", seed: 2))
         _ = try await reply.value
     }
 

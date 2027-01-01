@@ -308,6 +308,11 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// `load(_:)` starts it afresh, since a fresh model carries no adapter.
     nonisolated let adapterGate = AdapterGate()
 
+    /// Counts the times the resident model was dropped. A load notes it when
+    /// it starts; if it has moved on once the load is through, the model was
+    /// unloaded or another one loaded meanwhile, and the load gives up.
+    private var residency = 0
+
     /// Fast-fail re-entrancy guard for the speculative decoding path (D1)
     /// ONLY — the non-speculative path is unaffected. Swift actors are
     /// reentrant across `await` suspension points, so nothing about being
@@ -572,6 +577,9 @@ public actor MLXSwiftEngine: InferenceEngine {
         try await loadReleased(model, wasResident: wasResident)
     }
 
+    /// Whether `container` holds the resident model.
+    func isResident(_ container: ModelContainer) -> Bool { loadedSupport.container === container }
+
     /// Load `model` again without its adapter, for a request that holds the
     /// adapter gate. Unlike `load(_:)` this keeps the gate's queue waiting,
     /// and `loadedModel` in place: the model is not being unloaded, and the
@@ -587,7 +595,17 @@ public actor MLXSwiftEngine: InferenceEngine {
 
     /// The part `load(_:)` and `reloadWithoutAdapter(_:)` share, once the
     /// resident model is released.
+    ///
+    /// Throws `modelLoadFailed` and leaves the engine alone if an unload or
+    /// another load came in between.
     private func loadReleased(_ model: LocalModel, wasResident: Bool) async throws {
+        let residency = residency
+        func checkNotSuperseded() throws {
+            guard self.residency == residency else {
+                throw EngineError.modelLoadFailed(
+                    reason: "\(model.id) was unloaded or replaced while it was loading")
+            }
+        }
         status = .loading(model: model.id)
 
         // Teach the stock factory about macMLX-owned architectures before
@@ -695,6 +713,7 @@ public actor MLXSwiftEngine: InferenceEngine {
             let newFingerprint = ModelFingerprint.compute(
                 directory: model.directory, loader: support.isVLM ? "vlm" : nil)
             EngineMemory.noteModelLoaded()
+            try checkNotSuperseded()
             // No clear-on-reload here for the HOT tier: `PromptCacheStore.fetchNearest`
             // now gates every hot hit on this fingerprint, so a stale entry left by a
             // swap-weights-at-same-path reload misses at the point of reuse — safe
@@ -713,6 +732,7 @@ public actor MLXSwiftEngine: InferenceEngine {
                 clearBatchServingState()
                 await batchCoordinator.resumeAdmissions()
             }
+            try checkNotSuperseded()
             // Symmetric with `unload()`: a freshly-loaded target model must
             // not inherit a draft container that was paired with whatever
             // model was previously loaded on this actor instance — a stale
@@ -726,15 +746,19 @@ public actor MLXSwiftEngine: InferenceEngine {
             status = .ready(model: model.id)
         } catch let engineError as EngineError {
             // Already shaped — preserve the typed error.
-            loadedSupport = .none
-            loadedModel = nil
+            if self.residency == residency {
+                loadedSupport = .none
+                loadedModel = nil
+            }
             if wasResident || metalKnownUp() { drainOrDefer() }
             throw engineError
         } catch {
             let reason = error.localizedDescription
-            status = .error(reason)
-            loadedSupport = .none
-            loadedModel = nil
+            if self.residency == residency {
+                status = .error(reason)
+                loadedSupport = .none
+                loadedModel = nil
+            }
             if wasResident || metalKnownUp() { drainOrDefer() }
             throw EngineError.modelLoadFailed(reason: reason)
         }
@@ -788,8 +812,10 @@ public actor MLXSwiftEngine: InferenceEngine {
         releaseResident()
     }
 
-    /// Drop the resident model and what belongs to it.
+    /// Drop the resident model and what belongs to it. A load still under way
+    /// is superseded: it must not bring its model back.
     private func releaseResident() {
+        residency += 1
         // A resident model is what proves Metal is up. Decided before the state
         // is reset, because the drain below must not run for an engine that
         // never held one: a load that failed before reaching MLX, or the SPM
@@ -991,7 +1017,9 @@ public actor MLXSwiftEngine: InferenceEngine {
     /// adapter is on already, or a reply is running or waiting, it does
     /// nothing. Each request names its adapter and has it put on in turn.
     public func applyAdapter(_ adapter: LocalAdapter) async throws {
-        guard loadedSupport.container != nil else { throw EngineError.modelNotLoaded }
+        // Not the container: that is gone for a while when a request has the
+        // model reloaded, which is one way of being in use.
+        guard loadedModel != nil else { throw EngineError.modelNotLoaded }
         guard let hold = adapterGate.beginChange(to: adapter.name) else {
             await LogManager.shared.debug(
                 "LoRA adapter \(adapter.name) not applied now: it is on already, or the model is in use",
@@ -1266,18 +1294,18 @@ public actor MLXSwiftEngine: InferenceEngine {
                 adapterGate.leave(hold)
                 throw EngineError.modelNotLoaded
             }
-            if hold.mustChange {
-                do {
-                    try await changeAdapter(to: requested, baseModel: model, hold: hold)
-                } catch {
-                    adapterGate.leave(hold)
-                    throw error
-                }
-                if adapterGate.finishChange(hold) { return hold }
-            } else if adapterGate.isCurrent(hold) {
-                return hold
+            // Not current here or below: the model was unloaded or replaced
+            // meanwhile. Start over, and find out which.
+            guard adapterGate.isCurrent(hold) else { continue }
+            guard hold.mustChange else { return hold }
+            do {
+                try await changeAdapter(to: requested, baseModel: model, hold: hold)
+            } catch {
+                guard adapterGate.isCurrent(hold) else { continue }
+                adapterGate.leave(hold)
+                throw error
             }
-            // The model was unloaded and loaded again meanwhile: start over.
+            if adapterGate.finishChange(hold) { return hold }
         }
     }
 
